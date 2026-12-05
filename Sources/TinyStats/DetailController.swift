@@ -172,9 +172,7 @@ final class DetailController: NSViewController, NSTableViewDataSource, NSTableVi
     view.addSubview(popoverMaterial)
     for platter in [headlinePlatter, readingsPlatter, tracePlatter] { view.addSubview(platter) }
     summaryScroll.drawsBackground = false
-    summaryScroll.autohidesScrollers = true
     weatherScroll.drawsBackground = false
-    weatherScroll.autohidesScrollers = true
     openWindowRow.target = self
     openWindowRow.action = #selector(openInWindow)
     view.addSubview(openWindowRow)
@@ -307,8 +305,10 @@ final class DetailController: NSViewController, NSTableViewDataSource, NSTableVi
     }) {
       scroll.glassEnvironment = { [weak self] in self?.glassEnvironment() ?? .current }
       scroll.fadesBottom = isPopoverPresentation
-      // Gestures carry the dropdown; the popover shows no scroller chrome while
-      // scrolling. The window keeps its autohiding overlay scroller on the readings table.
+      // Gestures carry the dropdown: its scroll views show no scroller chrome, even
+      // under a Show-scroll-bars-Always preference. Trackpad, wheel and the readings
+      // table's keyboard navigation still scroll beside the bottom fade. The window
+      // keeps the readings table's autohiding overlay scroller.
       scroll.hasVerticalScroller = !isPopoverPresentation
     }
     summary?.usesPopoverLayout = isPopoverPresentation

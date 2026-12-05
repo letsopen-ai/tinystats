@@ -397,13 +397,17 @@ import Testing
   let controller = DetailController()
   controller.isPopoverPresentation = true
   controller.view.setFrameSize(SystemStyle.popoverSize)
+  // The sweep covers every scroll view the popover can ever host, including any added later.
   let scrolls = controller.view.subviews.compactMap { $0 as? NSScrollView }
   // Readings, summary and weather all host popover content: none may show a bar.
   #expect(scrolls.count >= 3)
   for scroll in scrolls {
     #expect(scroll.hasVerticalScroller == false)
   }
-  // The same controller in a window keeps the readings table's autohiding scroller.
+  // The same controller in a window keeps the readings table's autohiding overlay scroller.
   controller.isPopoverPresentation = false
-  #expect(scrolls.contains { $0.hasVerticalScroller == true })
+  let readings = try #require(scrolls.first { $0.documentView is NSTableView })
+  #expect(readings.hasVerticalScroller == true)
+  #expect(readings.autohidesScrollers == true)
+  #expect(readings.scrollerStyle == .overlay)
 }
