@@ -8,6 +8,7 @@ struct MenuBarReadout {
   var symbol = "cpu"
   var charging = false
   var batteryAbsent = false
+  var batteryShowsValue = false
   var progress: Double?
   var historyMaximum: Double? = 100
   var values: [Double?] = []
@@ -29,6 +30,13 @@ struct MenuBarReadout {
   var coreBarsWidth: CGFloat {
     let count = min(32, cores.count)
     return max(18, CGFloat(count) * 3 + (0..<count).reduce(0) { $0 + coreGap(before: $1) })
+  }
+  /// Percentage digits printed inside the battery icon when enabled; unavailable readings keep "—".
+  /// No "%" sign: four glyphs would not fit the body at 100, and the inside-digits convention omits it.
+  var batteryIconCaption: String? {
+    guard batteryShowsValue, !batteryAbsent else { return nil }
+    guard let progress, progress.isFinite, (0...100).contains(progress) else { return "—" }
+    return String(format: "%.0f", progress)
   }
 
   @MainActor static func make(
@@ -144,6 +152,8 @@ struct MenuBarReadout {
       charging: module == .battery
         && s.batteries.first.map { BatteryMenuState.state(for: $0) == .charging } == true,
       batteryAbsent: module == .battery && s.batteries.isEmpty,
+      batteryShowsValue: module == .battery && style == .battery
+        && settings.batteryMenu.showIconValue,
       progress: progress, historyMaximum: historyMaximum,
       values: values,
       secondValues: module == .network ? Array(history.suffix(40)).map(\.upload) : [],
@@ -237,6 +247,7 @@ struct MenuBarReadout {
     case .horizontal: return max(30, ceil(size(item.label, font: typography.small).width))
     case .pie, .ring: return 19
     case .cores: return item.coreBarsWidth
+    // The optional caption prints inside the icon body, so the width never changes.
     case .battery: return item.charging ? 39 : 27
     }
   }
@@ -439,13 +450,39 @@ struct MenuBarReadout {
           symbol("powerplug", in: rect, color: tint)
         } else {
           let body = NSRect(x: rect.minX, y: rect.minY + 2, width: 23, height: 12)
-          gauge(palette: palette, item.progress, in: body, vertical: false, color: tint)
-          tint.setFill()
-          NSRect(x: body.maxX + 1, y: body.minY + 4, width: 2, height: 4).fill()
-          if item.charging {
-            symbol(
-              "bolt.fill", in: .init(x: body.maxX + 5, y: rect.minY + 1, width: 10, height: 14),
-              color: tint)
+          if let caption = item.batteryIconCaption {
+            // Digits inside over a dimmed watermark level; outer geometry matches the plain icon.
+            let inner = body.insetBy(dx: 2, dy: 2)
+            palette.gaugeOutline.setStroke()
+            let outline = NSBezierPath(roundedRect: body, xRadius: 2, yRadius: 2)
+            outline.lineWidth = typography.outlineStroke
+            outline.stroke()
+            if let level = item.progress, level.isFinite {
+              let fraction = min(1, max(0, level / 100))
+              tint.withAlphaComponent(0.22).setFill()
+              NSRect(
+                x: inner.minX, y: inner.minY, width: inner.width * fraction, height: inner.height
+              ).fill()
+            }
+            text(
+              palette: palette, caption, in: inner, font: typography.batteryCaptionFont,
+              centered: true)
+            tint.setFill()
+            NSRect(x: body.maxX + 1, y: body.minY + 4, width: 2, height: 4).fill()
+            if item.charging {
+              symbol(
+                "bolt.fill", in: .init(x: body.maxX + 5, y: rect.minY + 1, width: 10, height: 14),
+                color: tint)
+            }
+          } else {
+            gauge(palette: palette, item.progress, in: body, vertical: false, color: tint)
+            tint.setFill()
+            NSRect(x: body.maxX + 1, y: body.minY + 4, width: 2, height: 4).fill()
+            if item.charging {
+              symbol(
+                "bolt.fill", in: .init(x: body.maxX + 5, y: rect.minY + 1, width: 10, height: 14),
+                color: tint)
+            }
           }
         }
       }

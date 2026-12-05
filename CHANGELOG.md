@@ -6,6 +6,10 @@ All notable changes to TinyStats. Versions marked "preview" were development bui
 
 - Show the running version in the status-item right-click menu and at the top-right of the Settings window, so it is visible without opening About or Software Update.
 
+## 0.38.0 — 2026-12-06
+
+- Added an optional percentage readout to the Battery icon menu-bar style: a **Show percentage in the Battery icon style** switch in Battery formats… prints the percentage digits inside the level body over a dimmed watermark fill, for the main Power style and for per-power-state presets that use the icon. The outline, nub, charging badge and icon width are unchanged; unavailable levels show — and existing profiles keep the plain icon. Version 0.38.0 (82).
+
 ## 0.37.9 — 2026-12-06
 
 - Kept menu-bar dropdowns free of scroll-bar chrome: swiping up or down in a dropdown no longer shows a scroll bar over the readings, summary or weather content, which keeps scrolling gesture-only beside the existing bottom fade. The main window's readings table kept its autohiding overlay scroller. Version 0.37.9 (81).

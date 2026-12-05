@@ -15,6 +15,7 @@ import TinyStatsCore
   let small: NSFont
   let calendarFont: NSFont
   let smallCalendarFont: NSFont
+  let batteryCaptionFont: NSFont
   let buttonFont: NSFont
   let symbolConfiguration: NSImage.SymbolConfiguration
   let symbols: [String: NSImage]
@@ -55,6 +56,7 @@ import TinyStatsCore
     small = .systemFont(ofSize: 9, weight: weight == .semibold ? .medium : textWeight)
     calendarFont = .monospacedDigitSystemFont(ofSize: 11, weight: textWeight)
     smallCalendarFont = .monospacedDigitSystemFont(ofSize: 7, weight: textWeight)
+    batteryCaptionFont = .monospacedDigitSystemFont(ofSize: 8, weight: textWeight)
     buttonFont = .monospacedDigitSystemFont(ofSize: 11, weight: textWeight)
     // A zero point size preserves native symbol sizing.
     symbolConfiguration = .init(pointSize: 0, weight: textWeight)

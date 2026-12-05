@@ -59,9 +59,12 @@ public struct BatteryMenuSettings: Codable, Equatable, Sendable {
   public var externalPower = BatteryMenuPreset(format: .status, style: .battery)
   /// Show the Power item on each power source. Absent in older profiles → both shown.
   public var visibility = PowerItemVisibility()
+  /// Caption the Battery icon style with the charge percentage. Absent in older profiles → hidden.
+  public var showIconValue = false
   public init() {}
   private enum CodingKeys: String, CodingKey {
-    case format, customizeStates, draining, charging, charged, externalPower, visibility
+    case format, customizeStates, draining, charging, charged, externalPower, visibility,
+      showIconValue
   }
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -73,6 +76,7 @@ public struct BatteryMenuSettings: Codable, Equatable, Sendable {
     externalPower =
       (try? values.decode(BatteryMenuPreset.self, forKey: .externalPower)) ?? externalPower
     visibility = (try? values.decode(PowerItemVisibility.self, forKey: .visibility)) ?? .init()
+    showIconValue = (try? values.decode(Bool.self, forKey: .showIconValue)) ?? false
   }
   public subscript(state: BatteryMenuState) -> BatteryMenuPreset {
     get {
