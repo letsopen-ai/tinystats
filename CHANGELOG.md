@@ -2,6 +2,10 @@
 
 All notable changes to TinyStats. Versions marked "preview" were development builds and were not published as binaries.
 
+## Unreleased
+
+- Show the running version in the status-item right-click menu and at the top-right of the Settings window, so it is visible without opening About or Software Update.
+
 ## 0.37.9 — 2026-12-06
 
 - Kept menu-bar dropdowns free of scroll-bar chrome: swiping up or down in a dropdown no longer shows a scroll bar over the readings, summary or weather content, which keeps scrolling gesture-only beside the existing bottom fade. The main window's readings table kept its autohiding overlay scroller. Version 0.37.9 (81).

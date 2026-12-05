@@ -122,6 +122,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   private let onlineTimeOptions = NSStackView()
   private lazy var onlineTimeDisclosure = NSButton(
     title: "Online & Time advanced", target: self, action: #selector(toggleOnlineTimeOptions))
+  private let versionLabel = NSTextField(labelWithString: AppVersion.display())
   init(
     settings: Settings, interfaces: [String], snapshot: Snapshot, history: [HistoryPoint],
     initialPage: Page = .general
@@ -157,6 +158,15 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     tabSelector.action = #selector(tabChanged)
     tabSelector.setAccessibilityLabel("Settings sections")
     outer.addSubview(tabSelector)
+    // Version stays visible on every settings page, not only under Software Update.
+    // Embedded settings reuse the dropdown, where the status menu already shows it.
+    versionLabel.font = .systemFont(ofSize: 11)
+    versionLabel.textColor = .secondaryLabelColor
+    versionLabel.alignment = .right
+    versionLabel.frame = .init(x: 480, y: 625, width: 248, height: 18)
+    versionLabel.autoresizingMask = [.minXMargin]
+    versionLabel.setAccessibilityLabel("TinyStats version")
+    outer.addSubview(versionLabel)
     let general = generalPage
     let menuBar = menuBarPage
     for (id, title, page) in [("general", "General", general), ("menubar", "Menu Bar", menuBar)] {
@@ -649,6 +659,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   func embeddedView(page: Page) -> NSView? {
     selectPage(page)
     tabSelector.isHidden = true
+    versionLabel.isHidden = true
     if hostedRoot == nil {
       hostedRoot = window?.contentView
       window?.contentView = nil
