@@ -10,6 +10,8 @@ import TinyStatsCore
   private let format = NSPopUpButton()
   private let customize = SystemSettingSwitch(
     title: "Use different displays for each power state", target: nil, action: nil)
+  private let iconValue = SystemSettingSwitch(
+    title: "Show percentage in the Battery icon style", target: nil, action: nil)
   private let example = NSPopUpButton()
   private let preview = MenuBarPreviewView(frame: .zero)
   private let scroll = NSScrollView()
@@ -66,6 +68,8 @@ import TinyStatsCore
     add(format, 150, 348, 330)
     customize.target = self
     customize.action = #selector(changed)
+    iconValue.target = self
+    iconValue.action = #selector(changed)
     add(customize, 24, 310, 612)
     label("Power state", 24, 278, 120)
     label("Format", 150, 278, 190)
@@ -93,7 +97,7 @@ import TinyStatsCore
     add(context, 24, 66, 612, 54)
     let hint = NSTextField(
       wrappingLabelWithString:
-        "Changes apply immediately. Examples affect the preview only. Time estimates come from macOS; unavailable estimates stay —. Gauges and histories always show battery percentage."
+        "Changes apply immediately. Examples affect the preview only. Time estimates come from macOS; unavailable estimates stay —. Gauges and histories always show battery percentage. The Battery icon style can print the number inside the icon over a dimmed level fill."
     )
     hint.font = .systemFont(ofSize: 10)
     hint.textColor = .secondaryLabelColor
@@ -128,6 +132,7 @@ import TinyStatsCore
         form.text("Battery display", heading: true),
         form.group([
           form.row("Default format", format, width: 330), form.row(customize.title, customize),
+          form.row(iconValue.title, iconValue),
         ]), form.text("Power state · format and style", heading: true), form.group(stateRows), hint,
       ])
     synchronizeControls()
@@ -159,6 +164,13 @@ import TinyStatsCore
   private func synchronizeControls() {
     format.selectItem(withTitle: settings.batteryMenu.format.title)
     customize.state = settings.batteryMenu.customizeStates ? .on : .off
+    iconValue.state = settings.batteryMenu.showIconValue ? .on : .off
+    let iconStyleInUse =
+      settings.style(for: .battery) == .battery
+      || (settings.batteryMenu.customizeStates
+        && BatteryMenuState.allCases.contains { settings.batteryMenu[$0].style == .battery })
+    iconValue.isEnabled = iconStyleInUse
+    iconValue.toolTip = "Applies to readouts using the Battery icon style."
     format.isEnabled =
       !settings.batteryMenu.customizeStates && settings.style(for: .battery).showsBatteryValue
     format.toolTip =
@@ -176,6 +188,7 @@ import TinyStatsCore
     var value = settings.batteryMenu
     value.format = BatteryMenuFormat.allCases[max(0, format.indexOfSelectedItem)]
     value.customizeStates = customize.state == .on
+    value.showIconValue = iconValue.state == .on
     for state in BatteryMenuState.allCases {
       if let field = formatMenus[state], let style = styleMenus[state] {
         value[state] = .init(

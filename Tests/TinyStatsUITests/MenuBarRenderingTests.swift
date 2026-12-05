@@ -295,6 +295,86 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
   }
 }
 
+@Test @MainActor func batteryIconCaptionPrintsInsideTheIconAtFixedWidth() throws {
+  var settings = Settings()
+  settings.styles["battery"] = .battery
+  settings.batteryMenu.showIconValue = true
+  var snapshot = Snapshot()
+  snapshot.batteries = [
+    .init(
+      name: "Fixture", percent: 72, charging: false, externalPower: false,
+      minutesRemaining: 195, cycles: nil, health: nil, watts: -8.4, fullyCharged: nil)
+  ]
+  let readout = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(readout.batteryIconCaption == "72")
+  let view = MenuBarReadoutView()
+  view.appearance = NSAppearance(named: .aqua)
+  view.readouts = [readout]
+  // Printing inside the icon keeps the exact plain-icon widths, with or without the badge.
+  #expect(view.preferredWidth == 27)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let captioned = try bitmap(view)
+  var plain = readout
+  plain.batteryShowsValue = false
+  view.readouts = [plain]
+  #expect(view.preferredWidth == 27 && plain.batteryIconCaption == nil)
+  let uncaptioned = try bitmap(view)
+  // Caption and watermark change the body's interior.
+  #expect(
+    try #require(captioned.representation(using: .png, properties: [:]))
+      != #require(uncaptioned.representation(using: .png, properties: [:])))
+  // Inner body band, 2x pixels: x 3..22pt, rows 9..24pt cover y-up or y-down rasters alike.
+  func pixels(inside rep: NSBitmapImageRep, where pass: (NSColor) throws -> Bool) throws -> Int {
+    var count = 0
+    for y in (2 * 9)..<(2 * 24) {
+      for x in (2 * 3)..<(2 * 22) {
+        if try pass(#require(rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))) { count += 1 }
+      }
+    }
+    return count
+  }
+  // The level fill dims to a watermark: mid-alpha interior pixels appear only when captioned.
+  func watermarkPixels(_ rep: NSBitmapImageRep) throws -> Int {
+    try pixels(inside: rep) { $0.alphaComponent > 0.12 && $0.alphaComponent < 0.45 }
+  }
+  #expect(try watermarkPixels(captioned) > 120)
+  #expect(try watermarkPixels(uncaptioned) < 20)
+  // Digits print inside the frame: at a 5% sliver the fill leaves the centre nearly empty,
+  // so near-black high-alpha ink there is the printed digit. Aqua-bar text is achromatic.
+  func digitInk(_ rep: NSBitmapImageRep) throws -> Int {
+    try pixels(inside: rep) { color in
+      let channels = [color.redComponent, color.greenComponent, color.blueComponent]
+      return color.alphaComponent > 0.8 && channels.max()! - channels.min()! < 0.02
+        && channels.max()! < 0.5
+    }
+  }
+  snapshot.batteries = [
+    .init(
+      name: "Fixture", percent: 5, charging: false, externalPower: false,
+      minutesRemaining: 195, cycles: nil, health: nil, watts: -8.4, fullyCharged: nil)
+  ]
+  let sliver = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(sliver.batteryIconCaption == "5")
+  view.readouts = [sliver]
+  let sliverCaptioned = try bitmap(view)
+  var sliverPlain = sliver
+  sliverPlain.batteryShowsValue = false
+  view.readouts = [sliverPlain]
+  #expect(try digitInk(sliverCaptioned) - digitInk(bitmap(view)) > 10)
+  // The charging badge widens by the same 12pt with the caption on.
+  var charging = readout
+  charging.charging = true
+  view.readouts = [charging]
+  #expect(view.preferredWidth == 39)
+  snapshot.batteries = []
+  let absent = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  view.readouts = [absent]
+  #expect(view.preferredWidth == 27 && absent.batteryIconCaption == nil)
+}
+
 @Test @MainActor func menuBarTextContrastsWithHostAppearance() throws {
   for name in [NSAppearance.Name.aqua, .darkAqua] {
     for style in [MenuBarStyle.text, .value, .label, .stacked] {

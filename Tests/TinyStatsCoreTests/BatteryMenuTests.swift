@@ -83,6 +83,21 @@ private func battery(
   #expect(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(saved)) == saved)
 }
 
+@Test func batteryIconValueCaptionDefaultsOffMigratesAndRoundTrips() throws {
+  for legacyJSON in [
+    #"{"batteryMenu":{"format":"power"}}"#,
+    #"{"batteryMenu":{"showIconValue":"yes"}}"#,
+  ] {
+    let legacy = try JSONDecoder().decode(Settings.self, from: Data(legacyJSON.utf8))
+    #expect(!legacy.batteryMenu.showIconValue)
+  }
+  var settings = Settings()
+  settings.batteryMenu.showIconValue = true
+  let saved = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
+  #expect(saved.batteryMenu.showIconValue)
+  #expect(saved.batteryMenu.format == .percent && !saved.batteryMenu.customizeStates)
+}
+
 @Test func batteryStateHistoriesStayAvailableAcrossTransitionsButNeverRequestHiddenReadouts() {
   var settings = Settings()
   settings.readouts = [.battery]

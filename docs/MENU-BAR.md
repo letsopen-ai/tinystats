@@ -40,7 +40,7 @@ The sensor displays a CPU label over temperature, Network puts upload above down
 | Pie gauge | Percentage/temperature readings |
 | Ring gauge | Percentage/temperature readings |
 | Per-core bars | CPU only; the first 32 logical cores, where exposed |
-| Battery icon | Power/battery readout only; level body with a separate charging badge, or a plug on a Mac without an internal battery |
+| Battery icon | Power/battery readout only; level body with a separate charging badge, or a plug on a Mac without an internal battery; an optional Battery formats… switch prints the number inside the icon over a dimmed fill |
 
 Temperature gauges use a fixed 0–120°C scale. Fahrenheit changes temperature text while retaining that thermal scale. Sensor histories retain their measured units; signed current graphs include a zero baseline. Network uses decimal B/KB/MB/GB per second in the menu bar, while details use binary KiB/MiB/GiB per second.
 
@@ -83,7 +83,7 @@ Reorders use a short AppKit frame animation, respecting Reduce Motion; the chip 
 
 ## Battery values and power-state presets
 
-Select the **Power** chip and use **Battery formats…** in its style header (or compact row on a narrow pane) to open **Battery Menu Bar Format**. The default value format follows the main row's style. **Use different displays for each power state** enables four independent value/style presets: On battery, Charging, Charged and On AC · not charging. The main Power style is disabled while presets are enabled; font size remains shared and colors are automatic. Text values apply to Label + value, Stacked, Value only and History + value. Other styles disable the value-format control and keep battery-percentage semantics, including horizontal gauge captions.
+Select the **Power** chip and use **Battery formats…** in its style header (or compact row on a narrow pane) to open **Battery Menu Bar Format**. The default value format follows the main row's style. **Use different displays for each power state** enables four independent value/style presets: On battery, Charging, Charged and On AC · not charging. The main Power style is disabled while presets are enabled; font size remains shared and colors are automatic. Text values apply to Label + value, Stacked, Value only and History + value. Other styles disable the value-format control and keep battery-percentage semantics, including horizontal gauge captions. **Show percentage in the Battery icon style** prints the measured percentage inside the icon over a dimmed (22%) level watermark, applying to the main Power style or any per-state preset that uses the Battery icon; the switch is disabled while no active style uses it.
 
 The editor reuses the production renderer at native height and menu bar appearance. Choose **Live reading** or a clearly labeled **Example** to inspect a different state. Examples change only that preview; they never enable the Battery item, replace collected readings, add fake history or write state into settings. The main Menu Bar preview always uses live data. See [battery formats](BATTERY.md) for estimates, charge-hold handling and limits.
 

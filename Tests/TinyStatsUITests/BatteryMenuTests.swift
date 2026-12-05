@@ -32,6 +32,83 @@ private func menuBattery(external: Bool = false, charging: Bool = false, charged
     minutesRemaining: 250, cycles: nil, health: nil, watts: -8.4, fullyCharged: charged)
 }
 
+@Test @MainActor func batteryIconValueCaptionFollowsTheSettingStyleAndReadingAvailability() {
+  var settings = Settings()
+  settings.styles["battery"] = .battery
+  var snapshot = Snapshot()
+  snapshot.batteries = [menuBattery()]
+  let plain = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(plain.style == .battery && plain.batteryIconCaption == nil)
+  settings.batteryMenu.showIconValue = true
+  let captioned = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(captioned.batteryIconCaption == "72")
+  // A per-state text style keeps the caption out of the icon treatment.
+  settings.batteryMenu.customizeStates = true
+  settings.batteryMenu.draining = .init(format: .percentAndTime, style: .stacked)
+  let text = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(text.style == .stacked && text.batteryIconCaption == nil)
+  // An invalid level reports the missing-value dash rather than a fabricated number.
+  settings.batteryMenu.customizeStates = false
+  snapshot.batteries = [
+    .init(
+      name: "Fixture", percent: .nan, charging: false, externalPower: false,
+      minutesRemaining: nil, cycles: nil, health: nil, watts: nil, fullyCharged: nil)
+  ]
+  let invalid = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(invalid.batteryIconCaption == "—")
+  // The no-battery plug never gains a caption.
+  snapshot.batteries = []
+  let absent = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(absent.batteryAbsent && absent.batteryIconCaption == nil)
+}
+
+@Test @MainActor
+func batteryIconValueSwitchFollowsStyleAvailabilityAndSavesThroughTheEditor() throws {
+  var settings = Settings()
+  settings.readouts = [.battery]
+  var snapshot = Snapshot()
+  snapshot.batteries = [menuBattery()]
+  let editor = BatteryMenuController(settings: settings, snapshot: snapshot, history: [])
+  defer { editor.close() }
+  editor.updateMenuBarContext(appearance: NSAppearance(named: .aqua), height: 22, paused: false)
+  editor.showWindow(nil)
+  let root = try #require(editor.window?.contentView)
+  let toggle = try #require(
+    batteryViews(root).compactMap { $0 as? SystemSettingSwitch }.first {
+      $0.title == "Show percentage in the Battery icon style"
+    })
+  // The default Stacked style has no icon to caption.
+  #expect(!toggle.isEnabled && toggle.state == .off)
+  var iconSettings = settings
+  iconSettings.styles["battery"] = .battery
+  editor.updateSettings(iconSettings)
+  #expect(toggle.isEnabled)
+  var saved: [BatteryMenuSettings] = []
+  editor.onChange = { saved.append($0) }
+  toggle.state = .on
+  try batteryAction(toggle)
+  #expect(saved.last?.showIconValue == true)
+  let preview = try #require(batteryViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
+  #expect(preview.renderers.first?.readouts.first?.batteryIconCaption == "72")
+  // A per-state battery icon also qualifies while presets are active.
+  var presetSettings = settings
+  presetSettings.batteryMenu.customizeStates = true
+  presetSettings.batteryMenu.draining = .init(format: .percent, style: .stacked)
+  presetSettings.batteryMenu.charging = .init(format: .percent, style: .stacked)
+  presetSettings.batteryMenu.charged = .init(format: .status, style: .stacked)
+  presetSettings.batteryMenu.externalPower = .init(format: .status, style: .stacked)
+  editor.updateSettings(presetSettings)
+  #expect(!toggle.isEnabled)
+  presetSettings.batteryMenu.externalPower = .init(format: .status, style: .battery)
+  editor.updateSettings(presetSettings)
+  #expect(toggle.isEnabled)
+}
+
 @Test @MainActor func batteryRendererUsesCurrentStateTextAndStyleWithoutChangingPercentageHistory()
 {
   var settings = Settings()
