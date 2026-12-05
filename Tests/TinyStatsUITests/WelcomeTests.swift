@@ -401,11 +401,12 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   #expect(stage.preview.renderers.map(\.frame) == native.renderers.map(\.frame))
   #expect(stage.preview.frame.width == native.preferredWidth)
   let menu = AppDelegate.makeStatusMenu(paused: false, target: nil)
+  let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+  #expect(titles.first == AppVersion.display())
+  #expect(Array(titles.dropFirst()) == WelcomeReadyStageView.menuTitles)
   #expect(
-    menu.items.filter { !$0.isSeparatorItem }.map(\.title) == WelcomeReadyStageView.menuTitles)
-  #expect(
-    AppDelegate.makeStatusMenu(paused: true, target: nil).items.first?.title
-      == StatusMenuTitles.resume)
+    AppDelegate.makeStatusMenu(paused: true, target: nil).items.filter { !$0.isSeparatorItem }
+      .dropFirst().first?.title == StatusMenuTitles.resume)
   var actions: [String] = []
   controller.onOverview = { actions.append("overview") }
   controller.onSettings = { actions.append("settings") }

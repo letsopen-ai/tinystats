@@ -361,3 +361,20 @@ func revisitingSettingsTabsPreservesDraftsAndRefreshesTheHiddenPreviewOnlyOnRetu
     }.count == 1)
   controller.tabView(tabs, willSelect: nil)
 }
+
+@Test @MainActor func settingsShowsRunningVersionAndStatusMenuHeader() throws {
+  _ = NSApplication.shared
+  let controller = PreferencesController(
+    settings: Settings(), interfaces: [], snapshot: Snapshot(), history: [])
+  defer { controller.close() }
+  let root = try #require(controller.window?.contentView)
+  let label = try #require(
+    descendants(root).compactMap { $0 as? NSTextField }.first {
+      $0.accessibilityLabel() == "TinyStats version"
+    })
+  #expect(label.stringValue == AppVersion.display())
+  let menu = AppDelegate.makeStatusMenu(paused: false, target: nil)
+  #expect(menu.items.first?.title == AppVersion.display())
+  #expect(menu.items.first?.isEnabled == false)
+  #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
+}

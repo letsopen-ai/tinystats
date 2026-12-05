@@ -693,6 +693,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   }
   static func makeStatusMenu(paused: Bool, target: AppDelegate?) -> NSMenu {
     let menu = NSMenu()
+    // Keep the running version one right-click away; About remains available for
+    // the full panel. A disabled item is informational, not an action.
+    let version = NSMenuItem(title: AppVersion.display(), action: nil, keyEquivalent: "")
+    version.isEnabled = false
+    menu.addItem(version)
+    menu.addItem(.separator())
     let pause = NSMenuItem(
       title: paused ? StatusMenuTitles.resume : StatusMenuTitles.pause,
       action: #selector(togglePause),
