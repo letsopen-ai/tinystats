@@ -2,15 +2,15 @@
   "checks": [
     "complete-local-gate"
   ],
-  "completedAt": "2026-12-05T16:59:45.730590+00:00",
+  "completedAt": "2026-12-05T18:11:06.785573+00:00",
   "host": {
     "architecture": "arm64",
     "system": "Darwin"
   },
-  "inputsSHA256": "4e6250e66f867a4a063adb763bce526133902b85bd21c2ec6d1501a026d9cf35",
+  "inputsSHA256": "84a1ce56030f53daeed9d26af6b582885c68e10bef0782eb47e9832cd028c286",
   "recipe": "tinystats-local-native-release-v1",
   "result": "passed",
   "schema": 1,
-  "testedCommit": "597e60dde4aad4822f398afd3ce5533b17c13d4d",
-  "version": "0.37.9"
+  "testedCommit": "9f1d2efaa14f30bb0dae89438ce0be7249547da3",
+  "version": "0.38.0"
 }
