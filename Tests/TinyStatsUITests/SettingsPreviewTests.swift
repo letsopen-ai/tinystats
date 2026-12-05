@@ -366,15 +366,20 @@ func revisitingSettingsTabsPreservesDraftsAndRefreshesTheHiddenPreviewOnlyOnRetu
   _ = NSApplication.shared
   let controller = PreferencesController(
     settings: Settings(), interfaces: [], snapshot: Snapshot(), history: [])
-  defer { controller.close() }
+  var embedded = false
+  defer {
+    if embedded { controller.disposeEmbedded() } else { controller.close() }
+  }
   let root = try #require(controller.window?.contentView)
   let label = try #require(
     descendants(root).compactMap { $0 as? NSTextField }.first {
       $0.accessibilityLabel() == "TinyStats version"
     })
   #expect(label.stringValue == AppVersion.display())
-  let menu = AppDelegate.makeStatusMenu(paused: false, target: nil)
-  #expect(menu.items.first?.title == AppVersion.display())
-  #expect(menu.items.first?.isEnabled == false)
-  #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
+  #expect(!label.isHidden)
+  // The dropdown already shows the version in its status menu, so the
+  // embedded settings host must not duplicate it.
+  _ = try #require(controller.embeddedView(page: .general))
+  embedded = true
+  #expect(label.isHidden)
 }

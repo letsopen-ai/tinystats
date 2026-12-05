@@ -403,6 +403,8 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   let menu = AppDelegate.makeStatusMenu(paused: false, target: nil)
   let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
   #expect(titles.first == AppVersion.display())
+  #expect(menu.items.first?.isEnabled == false)
+  #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
   #expect(Array(titles.dropFirst()) == WelcomeReadyStageView.menuTitles)
   #expect(
     AppDelegate.makeStatusMenu(paused: true, target: nil).items.filter { !$0.isSeparatorItem }

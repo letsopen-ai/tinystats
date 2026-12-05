@@ -163,7 +163,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     versionLabel.font = .systemFont(ofSize: 11)
     versionLabel.textColor = .secondaryLabelColor
     versionLabel.alignment = .right
-    versionLabel.frame = .init(x: 470, y: 625, width: 258, height: 18)
+    versionLabel.frame = .init(x: 480, y: 625, width: 248, height: 18)
     versionLabel.autoresizingMask = [.minXMargin]
     versionLabel.setAccessibilityLabel("TinyStats version")
     outer.addSubview(versionLabel)
