@@ -172,10 +172,8 @@ final class DetailController: NSViewController, NSTableViewDataSource, NSTableVi
     view.addSubview(popoverMaterial)
     for platter in [headlinePlatter, readingsPlatter, tracePlatter] { view.addSubview(platter) }
     summaryScroll.drawsBackground = false
-    summaryScroll.hasVerticalScroller = true
     summaryScroll.autohidesScrollers = true
     weatherScroll.drawsBackground = false
-    weatherScroll.hasVerticalScroller = true
     weatherScroll.autohidesScrollers = true
     openWindowRow.target = self
     openWindowRow.action = #selector(openInWindow)
@@ -214,7 +212,6 @@ final class DetailController: NSViewController, NSTableViewDataSource, NSTableVi
     add(subtitleLabel, x: 155, y: 449, w: 520, h: 20)
     add(chart, x: 156, y: 310, w: 520, h: 126)
     let scroll = PopoverScrollView()
-    scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
     scroll.scrollerStyle = .overlay
     scroll.drawsBackground = false
@@ -310,6 +307,9 @@ final class DetailController: NSViewController, NSTableViewDataSource, NSTableVi
     }) {
       scroll.glassEnvironment = { [weak self] in self?.glassEnvironment() ?? .current }
       scroll.fadesBottom = isPopoverPresentation
+      // Gestures carry the dropdown; the popover shows no scroller chrome while
+      // scrolling. The window keeps its autohiding overlay scroller on the readings table.
+      scroll.hasVerticalScroller = !isPopoverPresentation
     }
     summary?.usesPopoverLayout = isPopoverPresentation
     if let summary {

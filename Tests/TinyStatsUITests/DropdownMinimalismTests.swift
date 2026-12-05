@@ -390,3 +390,20 @@ import Testing
     #expect(row?.value == "Internet requests enabled" && row?.compactValue == "Internet enabled")
   }
 }
+
+@Test @MainActor func dropdownKeepsScrollerChromeHiddenWhileTheWindowKeepsOverlayScrollers() throws
+{
+  _ = NSApplication.shared
+  let controller = DetailController()
+  controller.isPopoverPresentation = true
+  controller.view.setFrameSize(SystemStyle.popoverSize)
+  let scrolls = controller.view.subviews.compactMap { $0 as? NSScrollView }
+  // Readings, summary and weather all host popover content: none may show a bar.
+  #expect(scrolls.count >= 3)
+  for scroll in scrolls {
+    #expect(scroll.hasVerticalScroller == false)
+  }
+  // The same controller in a window keeps the readings table's autohiding scroller.
+  controller.isPopoverPresentation = false
+  #expect(scrolls.contains { $0.hasVerticalScroller == true })
+}
