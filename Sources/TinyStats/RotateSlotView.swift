@@ -155,9 +155,8 @@ import TinyStatsCore
       reserve("100°C", font: value)
       reserve("9999 RPM", font: value)
     case .weather:
-      reserve("-00°F", font: value)
-      // The longest labels the Weather readout can show.
-      for label in ["Thunderstorm", "Set location", "Unavailable"] {
+      reserve("100°F", font: value)
+      for label in Self.weatherLabelTemplates {
         reserve(label, font: typography.small)
       }
     case .clock:
@@ -167,6 +166,14 @@ import TinyStatsCore
     }
     return width
   }
+
+  /// Every label the Weather readout can show: its status labels plus the label for each
+  /// `WeatherPoint.condition` (`MenuBarReadout.make` maps a few of those to adjectives).
+  static let weatherLabelTemplates = [
+    "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
+    "Mostly clear", "Partly cloudy", "Cloudy", "Foggy", "Thunderstorms", "Sleet", "Snowy",
+    "Rainy",
+  ]
 
   private func columnWidth(_ item: MenuBarReadout) -> CGFloat {
     if let clock = item.clock {
@@ -370,7 +377,11 @@ import TinyStatsCore
   /// readout carries the decision from the battery reading's power source
   /// (`RotateBandEngine.powerUsesLowFace`), so AC at a low level keeps the normal face.
   func powerLowFace(for module: Module) -> Bool {
-    module == .battery && readouts.first { $0.module == module }?.powerLowFace == true
+    guard module == .battery else { return false }
+    // An elevated Power band can only come from an on-battery reading, so a failed read
+    // that keeps the band raised keeps the low face too.
+    return readouts.first { $0.module == module }?.powerLowFace == true
+      || bands[.battery]?.isElevated == true
   }
 
   private func drawModuleGlyph(

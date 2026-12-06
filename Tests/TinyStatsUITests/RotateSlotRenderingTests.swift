@@ -246,6 +246,77 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(cover.superview == nil)
 }
 
+@Test @MainActor func rotateSlotReservesRoomForTheWidestWeatherLabelsAndFahrenheit() throws {
+  let view = slotView(appearance: .aqua)
+  let width = view.preferredWidth
+  for (label, value) in [
+    ("Thunderstorms", "104°F"), ("Partly cloudy", "-12°F"), ("Set location", "100°F"),
+  ] {
+    var readouts = view.readouts
+    let index = try #require(readouts.firstIndex { $0.module == .weather })
+    readouts[index].label = label
+    readouts[index].value = value
+    view.readouts = readouts
+    #expect(view.preferredWidth == width, "\(label) \(value)")
+  }
+  // Every label the Weather code can produce fits the reserved column.
+  for condition in ["thunderstormsnow", "clearsky_day", "partlycloudy_night", "heavyrain"] {
+    let label = WeatherPoint(date: Date(), celsius: 1, symbol: condition).condition
+    #expect(
+      RotateSlotView.weatherLabelTemplates.contains(label)
+        || ["Rain", "Snow", "Clear", "Fog"].contains(label), "\(label)")
+  }
+}
+
+@Test @MainActor func rotatePowerLowFaceSurvivesAFailedReadWhileTheBandIsElevated() throws {
+  let view = RotateSlotView()
+  var readouts = rotateReadouts()
+  let index = try #require(readouts.firstIndex { $0.module == .battery })
+  readouts[index].powerLowFace = false
+  view.readouts = readouts
+  view.bands = [.battery: .none]
+  #expect(!view.powerLowFace(for: .battery))
+  // A failed battery read keeps the band raised: the low face stays with it.
+  view.bands = [.battery: .midHigh]
+  #expect(view.powerLowFace(for: .battery))
+  view.bands = [.battery: .high]
+  #expect(view.powerLowFace(for: .battery))
+  // Other modules never take the Power face.
+  view.bands = [.cpu: .high]
+  #expect(!view.powerLowFace(for: .battery) && !view.powerLowFace(for: .cpu))
+}
+
+@Test @MainActor func rotateAppDelegatePushesPopoverOpenAndCloseToTheSlot() throws {
+  _ = NSApplication.shared
+  let screen = try #require(NSScreen.main).frame
+  let window = NSWindow(
+    contentRect: .init(x: screen.minX + 100, y: screen.maxY - 110, width: 300, height: 60),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.orderFrontRegardless()
+  let slot = slotView(appearance: .aqua)
+  let button = NSButton(frame: .init(x: 20, y: 20, width: slot.preferredWidth, height: 24))
+  slot.frame = button.bounds
+  button.addSubview(slot)
+  window.contentView?.addSubview(button)
+  let items = StatusItemController(
+    targets: [.init(module: .overview, button: button, readout: slot)], rotating: true)
+  let app = AppDelegate(
+    statusItems: items, popoverInteraction: PopoverInteraction(),
+    clickTrace: MenuBarClickTrace(environment: [:]))
+  defer {
+    app.popoverInteraction.stop()
+    app.popover?.close()
+    window.close()
+  }
+  #expect(!slot.popoverOpen)
+  app.activateStatusButton(button, event: nil)
+  let popover = try #require(app.popover)
+  #expect(popover.isShown && slot.popoverOpen)
+  popover.close()
+  #expect(!popover.isShown && !slot.popoverOpen)
+}
+
 @Test @MainActor func rotateControllerPushesTheDropdownToTheSlotAtOnce() throws {
   _ = NSApplication.shared
   let slot = slotView(appearance: .aqua)
@@ -337,7 +408,8 @@ private func inkPixels(_ image: CGImage) -> Int {
   // On battery above 20%: the normal face.
   #expect(!powerReadout(percent: 60, externalPower: false, charging: false).powerLowFace)
 
-  // The view takes the decision from the readout, even when a stale band is still elevated.
+  // The view takes the face from the readout; only an elevated Power band (which needs an
+  // on-battery reading) keeps the low face when the readout no longer carries it.
   let view = RotateSlotView()
   var readouts = rotateReadouts()
   let index = try #require(readouts.firstIndex { $0.module == .battery })
@@ -346,6 +418,8 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(view.powerLowFace(for: .battery))
   readouts[index].powerLowFace = false
   view.readouts = readouts
+  #expect(view.powerLowFace(for: .battery))
+  view.bands = [:]
   #expect(!view.powerLowFace(for: .battery))
   #expect(!view.powerLowFace(for: .cpu))
 }
