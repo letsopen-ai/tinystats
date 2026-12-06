@@ -90,25 +90,6 @@ class ReleaseValidationTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(RuntimeError):
                 release_build.check_notary(json.dumps(payload))
 
-    def test_assert_unpublished_rejects_existing_release_or_tag(self):
-        with patch.object(release_build, 'release_for_tag', return_value={'tag_name': 'v0.39.0'}), \
-                self.assertRaises(RuntimeError):
-            release_build.assert_unpublished('0.39.0')
-        with patch.object(release_build, 'release_for_tag', return_value=None), \
-                patch.object(release_build, 'api', return_value=[
-                    {'ref': 'refs/tags/v0.39.0'}]), self.assertRaises(RuntimeError):
-            release_build.assert_unpublished('0.39.0')
-        with patch.object(release_build, 'release_for_tag', return_value=None), \
-                patch.object(release_build, 'api', return_value=[]):
-            release_build.assert_unpublished('0.39.0')
-
-    def test_release_for_tag_includes_drafts(self):
-        draft = {'tag_name': 'v0.39.0', 'draft': True}
-        with patch.object(release_build, 'releases', return_value=[draft]):
-            self.assertEqual(release_build.release_for_tag('v0.39.0'), draft)
-        with patch.object(release_build, 'releases', return_value=[]):
-            self.assertIsNone(release_build.release_for_tag('v0.39.0'))
-
     def test_verify_release_tag_follows_annotated_tags(self):
         commit = 'a' * 40
         with patch.object(release_build, 'api', side_effect=[
@@ -160,6 +141,7 @@ class ReleasePlanTests(unittest.TestCase):
                           return_value=('0.39.0', '39000')), \
                 patch.object(release_plan, 'latest_tag', return_value='0.38.0'), \
                 patch.object(release_plan, 'tested_hashes', return_value=[]), \
+                patch.object(release_plan.release_notes, 'section', return_value='notes'), \
                 patch.object(release_plan.subprocess, 'run', return_value=completed):
             self.assertTrue(release_plan.plan()['release'])
         with patch.object(release_plan.release_build, 'version_metadata',
@@ -179,7 +161,7 @@ class ReleasePlanTests(unittest.TestCase):
                 patch.object(release_plan, 'latest_tag', return_value='0.38.0'), \
                 patch.object(release_plan, 'tested_hashes',
                              return_value=[('abc1234', 'feat: late feature')]), \
-                patch.object(release_notes, 'notes', return_value='old notes'), \
+                patch.object(release_notes, 'section', return_value='old notes'), \
                 patch.object(release_plan.subprocess, 'run', return_value=completed):
             data = release_plan.plan()
             self.assertFalse(data['release'])

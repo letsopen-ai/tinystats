@@ -57,10 +57,13 @@ gh pr create --base main --title 'chore(release): <version>' --body-file build/r
 
 The workflow uses `RELEASE_TOKEN` when present and falls back to `github.token`.
 
-If another feature or fix lands while the release PR is open, close the stale
-PR and run **Prepare release** manually from `main`. Preparation must include
-every releasable commit; the release job rejects a prepared changelog that does
-not mention each releasable commit hash.
+If another releasable commit lands while the release PR is open, the next
+`Prepare release` run closes the stale PR and opens a refreshed one with complete
+notes. If the stale PR was already merged, the release job's coverage check stops
+publication; run **Prepare release** manually from `main` after correcting the
+prepared version. Preparation must include every releasable commit; the release
+job rejects a prepared changelog that does not mention each releasable commit
+hash.
 
 ## Publish the prepared release
 

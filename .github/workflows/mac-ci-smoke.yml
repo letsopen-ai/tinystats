@@ -22,6 +22,8 @@ jobs:
           persist-credentials: false
       - name: Check workflow security policy
         run: python3 -m unittest scripts/tests/test_workflow_security.py -v
+      - name: Run release and workflow unit tests
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
       - name: Record scope
         run: |
           echo 'Workflow policy checks only. The hosted macOS release job runs the native tests before semantic-release builds, signs and publishes.' >> "$GITHUB_STEP_SUMMARY"

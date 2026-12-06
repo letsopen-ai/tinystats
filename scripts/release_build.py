@@ -64,15 +64,6 @@ def check_notary(result):
     return data['id']
 
 
-def assert_unpublished(version):
-    tag = 'v' + version
-    if release_for_tag(tag) is not None:
-        raise RuntimeError('This version already has a release; never replace published artifacts')
-    refs = api('git/matching-refs/tags/' + tag)
-    if any(ref['ref'] == 'refs/tags/' + tag for ref in refs):
-        raise RuntimeError('This version already has a tag; reconcile before retrying')
-
-
 def verify_release_tag(version, sha):
     obj = api('git/ref/tags/v' + version)['object']
     while obj['type'] == 'tag':

@@ -78,9 +78,9 @@ and a breaking change produces a major. `refactor:`, `docs:`, `chore:`, `ci:`,
 the exact prepared merge commit and never pushes to `main`, so the repository's
 PR and `source-checks` rules remain in force.
 
-If another feature lands while a release PR is open, close it and run **Prepare
-release** manually from `main`. The release job refuses to publish a prepared
-changelog that omits a releasable commit.
+If another releasable commit lands while a release PR is open, the next
+preparation run closes the stale PR and opens a refreshed one. The release job
+refuses to publish a prepared changelog that omits a releasable commit.
 
 Run `scripts/verify-local.sh` on the final native inputs before merging. It
 remains the complete local gate; the hosted release job also runs the native

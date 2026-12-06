@@ -17,6 +17,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check the pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 scripts/check_commit_messages.py --title "$PR_TITLE"
       - name: Check Conventional Commit subjects
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

@@ -56,7 +56,10 @@ def run(environment):
     version, build, commit, tag = validate(environment)
     output = ROOT / 'build'
     output.mkdir(exist_ok=True)
-    release_notes.write(version, output / 'release-notes.md')
+    prepared = release_notes.section(version, ROOT)
+    if prepared is None:
+        raise ValueError('The prepared changelog section for this version is missing')
+    (output / 'release-notes.md').write_text(prepared)
     with signing_session(environment) as child:
         command(
             ['python3', 'scripts/semantic_release_build.py', version, build],

@@ -31,11 +31,17 @@ def problems(subject):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', required=True)
-    parser.add_argument('--head', required=True)
+    parser.add_argument('--base')
+    parser.add_argument('--head')
+    parser.add_argument('--title')
     args = parser.parse_args()
+    if not args.title and not (args.base and args.head):
+        parser.error('provide --title or both --base and --head')
     failed = False
-    for subject in subjects(args.base, args.head):
+    checked = ([args.title.strip()] if args.title else [])
+    if args.base and args.head:
+        checked.extend(subjects(args.base, args.head))
+    for subject in checked:
         problem = problems(subject)
         if problem:
             failed = True

@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
-      actions: read
+      actions: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     defaults:
@@ -69,6 +69,11 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: python3 scripts/runner_release.py
+      - name: Prepare the next release if main advanced
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-prepare.yml --ref main
       - name: Clean up signing material
         if: always()
         shell: python3 {0}
@@ -112,7 +117,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: write
-      actions: read
+      actions: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     defaults:
@@ -143,6 +148,10 @@ jobs:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: python3 scripts/runner_release_repair.py
+      - name: Prepare the next release if main advanced
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-prepare.yml --ref main
       - name: Clean up signing material
         if: always()
         shell: python3 {0}

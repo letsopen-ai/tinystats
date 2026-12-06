@@ -5,11 +5,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
 jobs:
   prepare:
     if: >-
       github.repository == 'letsopen-ai/tinystats' &&
-      github.event.repository.private == false
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -32,17 +36,21 @@ jobs:
       - name: Calculate and prepare release metadata
         id: plan
         run: node scripts/semantic_release_prepare.mjs
-      - name: Open the release pull request
+      - name: Open or refresh the release pull request
         if: steps.plan.outputs.release == 'true'
         env:
-          # A PAT is required when the organization blocks the Actions app from
-          # creating pull requests. It also makes the branch push trigger checks.
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          # The organization blocks the Actions app from creating pull requests.
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          if [ "$(gh pr list --state open --search "chore(release): in:title" --json number --jq 'length')" != "0" ]; then
-            echo "A release pull request is already open; close it before preparing a refresh."
-            exit 0
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RELEASE_TOKEN is required because the organization blocks Actions-created pull requests."
+            exit 1
+          fi
+          OPEN=$(gh pr list --state open --search "chore(release): in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$OPEN" ]; then
+            echo "Closing stale release pull request #$OPEN before preparing $VERSION."
+            gh pr close "$OPEN" --delete-branch
           fi
           BRANCH="release/v$VERSION-$GITHUB_RUN_ID"
           git switch -c "$BRANCH"
@@ -58,6 +66,6 @@ jobs:
           gh pr create --base main --head "$BRANCH" \
             --title "chore(release): $VERSION" \
             --body-file "$RUNNER_TEMP/release-body.md"
-          # Bot-created pull requests do not start workflows. Dispatch the
-          # required source checks explicitly on the release branch.
+          # A PAT-created PR starts checks; a bot-created one needs an explicit
+          # dispatch. Dispatch unconditionally so either path has source-checks.
           gh workflow run mac-ci-smoke.yml --ref "$BRANCH"

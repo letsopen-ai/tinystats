@@ -245,7 +245,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertTrue(workflow_security_errors(source.replace(term, 'true')))
         permissions = fields['permissions'][1]
         self.assertEqual({key: field_text(value) for key, value in mapping_fields(permissions, permissions[0][0]).items()},
-                         {'contents': 'write', 'actions': 'read'})
+                         {'contents': 'write', 'actions': 'write'})
         steps = list(step_mappings(fields['steps'][1]))
         toolchain = next(step for step in steps if 'scripts/hosted_release_toolchain.py' in field_text(step.get('run', ('', []))))
         self.assertEqual(int(field_text(toolchain['timeout-minutes'])), 20)

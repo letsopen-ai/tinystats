@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 RELEASABLE = re.compile(
     r'^(?:feat|fix|perf|revert)(?:\([^()\r\n]+\))?!?: \S.*$')
+GITHUB_REVERT = re.compile(r'^Revert ".+"$')
 
 
 def version_tuple(version):
@@ -23,13 +24,13 @@ def version_tuple(version):
 
 
 def latest_tag():
-    try:
-        tag = subprocess.check_output(
-            ['git', 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*'],
-            cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
-    except subprocess.CalledProcessError:
-        return None
-    return tag[1:] if tag.startswith('v') else None
+    tags = subprocess.check_output(
+        ['git', 'tag', '--list', 'v*', '--sort=-v:refname'],
+        cwd=ROOT, text=True).splitlines()
+    for tag in tags:
+        if SEMVER.fullmatch(tag[1:] if tag.startswith('v') else ''):
+            return tag[1:]
+    return None
 
 
 def tested_hashes(latest):
@@ -42,7 +43,8 @@ def tested_hashes(latest):
         if len(fields) < 3:
             continue
         short, subject, body = fields[0].strip(), fields[1].strip(), fields[2]
-        if RELEASABLE.fullmatch(subject) or 'BREAKING CHANGE' in body or 'BREAKING-CHANGE' in body:
+        if (RELEASABLE.fullmatch(subject) or GITHUB_REVERT.fullmatch(subject)
+                or 'BREAKING CHANGE' in body or 'BREAKING-CHANGE' in body):
             yield short, subject
 
 
@@ -54,8 +56,12 @@ def plan():
         cwd=ROOT, capture_output=True)
     ready = (latest is None or version_tuple(version) > version_tuple(latest)) and tag.returncode != 0
     if ready:
-        prepared = release_notes.notes(version, ROOT)
-        missing = [item for item in tested_hashes(latest) if item[0] not in prepared]
+        prepared = release_notes.section(version, ROOT)
+        if prepared is None:
+            return {'version': version, 'build': build, 'latest': latest,
+                    'release': False, 'reason': 'Missing prepared changelog section for ' + version}
+        missing = [item for item in tested_hashes(latest)
+                   if not re.search(r'(?<![0-9a-f])' + re.escape(item[0]) + r'(?![0-9a-f])', prepared)]
         if missing:
             return {'version': version, 'build': build, 'latest': latest,
                     'release': False, 'reason': 'Missing prepared changelog entry: ' + missing[0][1]}
