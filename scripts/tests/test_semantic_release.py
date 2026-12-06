@@ -46,19 +46,11 @@ class BumpTests(unittest.TestCase):
         self.assertIn('<string>83</string>', text)
         self.assertIn('com.niechen.tinystats', text)
 
-    def test_bump_rejects_invalid_or_older_versions(self):
+    def test_bump_rejects_invalid_or_non_increasing_versions(self):
         root = self.fixture()
-        for version in ('0.37.9', '0.39', 'v0.39.0', '00.39.0', ''):
+        for version in ('0.38.0', '0.37.9', '0.39', 'v0.39.0', '00.39.0', ''):
             with self.subTest(version=version), self.assertRaises(RuntimeError):
                 semantic_release_bump.bump(root, version)
-
-    def test_bump_reuses_an_already_advanced_version_for_retry(self):
-        root = self.fixture()
-        (root / 'VERSION').write_text('0.39.0\n')
-        (root / 'Resources/Info.plist').write_text(
-            PLIST.replace('<string>0.38.0</string>', '<string>0.39.0</string>'))
-        self.assertEqual(semantic_release_bump.bump(root, '0.39.0'),
-                         {'version': '0.39.0', 'build': 83})
 
     def test_bump_rejects_wrong_bundle_or_missing_keys(self):
         root = self.fixture()
@@ -97,14 +89,25 @@ class ReleaseValidationTests(unittest.TestCase):
                 release_build.check_notary(json.dumps(payload))
 
     def test_assert_unpublished_rejects_existing_release_or_tag(self):
-        with patch.object(release_build, 'api', return_value=[
-                {'tag_name': 'v0.39.0'}]), self.assertRaises(RuntimeError):
+        with patch.object(release_build, 'release_for_tag', return_value={'tag_name': 'v0.39.0'}), \
+                self.assertRaises(RuntimeError):
             release_build.assert_unpublished('0.39.0')
-        with patch.object(release_build, 'api', side_effect=[
-                [], [{'ref': 'refs/tags/v0.39.0'}]]), self.assertRaises(RuntimeError):
+        with patch.object(release_build, 'release_for_tag', return_value=None), \
+                patch.object(release_build, 'api', return_value=[
+                    {'ref': 'refs/tags/v0.39.0'}]), self.assertRaises(RuntimeError):
             release_build.assert_unpublished('0.39.0')
-        with patch.object(release_build, 'api', side_effect=[[], []]):
+        with patch.object(release_build, 'release_for_tag', return_value=None), \
+                patch.object(release_build, 'api', return_value=[]):
             release_build.assert_unpublished('0.39.0')
+
+    def test_release_for_tag_returns_none_only_on_404(self):
+        import subprocess
+        missing = subprocess.CalledProcessError(1, ['gh'], stderr='gh: Not Found (HTTP 404)')
+        with patch.object(release_build, 'api', side_effect=missing):
+            self.assertIsNone(release_build.release_for_tag('v0.39.0'))
+        with patch.object(release_build, 'api', side_effect=subprocess.CalledProcessError(
+                1, ['gh'], stderr='HTTP 500')) as error, self.assertRaises(subprocess.CalledProcessError):
+            release_build.release_for_tag('v0.39.0')
 
     def test_verify_release_tag_follows_annotated_tags(self):
         commit = 'a' * 40

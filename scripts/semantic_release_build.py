@@ -35,6 +35,9 @@ def main():
         result = ROOT / 'build' / 'build-result.json'
         result.write_text(json.dumps(artifacts) + '\n')
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        stderr = getattr(error, 'stderr', None)
+        if stderr:
+            print(stderr, file=sys.stderr)
         raise SystemExit(str(error)) from None
 
 

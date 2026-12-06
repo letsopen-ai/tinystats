@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Build, sign, notarize and package one TinyStats release.
 
-This module never tags, uploads or publishes. semantic-release owns the release
-commit, tag and GitHub release; this code owns the signed universal app and its
-verified sidecar files.
+This module never tags, uploads or publishes by itself. semantic-release owns
+the release commit, tag and GitHub release; this code owns the signed universal
+app and its verified sidecar files.
 """
 import hashlib
 import json
-import os
 import plistlib
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from notary_config import keychain_arguments
@@ -19,6 +19,7 @@ from signing_config import identity_keychain_arguments, verify_certificate_team
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'letsopen-ai/tinystats'
 SEMVER = r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+TOKEN_NAMES = ('GH_TOKEN', 'GITHUB_TOKEN')
 
 
 def run(args, capture=False, environment=None):
@@ -29,6 +30,17 @@ def run(args, capture=False, environment=None):
 
 def api(path):
     return json.loads(run(['gh', 'api', 'repos/' + REPO + '/' + path], True).stdout)
+
+
+def release_for_tag(tag):
+    """Return the release for a tag, or None when GitHub has no such release."""
+    try:
+        return api('releases/tags/' + tag)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or '') + (error.stdout or '')
+        if 'HTTP 404' in detail or 'Not Found' in detail:
+            return None
+        raise
 
 
 def version_metadata(root=ROOT):
@@ -52,11 +64,11 @@ def check_notary(result):
 
 
 def assert_unpublished(version):
-    releases = api('releases?per_page=100')
-    if any(release['tag_name'] == 'v' + version for release in releases):
+    tag = 'v' + version
+    if release_for_tag(tag) is not None:
         raise RuntimeError('This version already has a release; never replace published artifacts')
-    refs = api('git/matching-refs/tags/v' + version)
-    if any(ref['ref'] == 'refs/tags/v' + version for ref in refs):
+    refs = api('git/matching-refs/tags/' + tag)
+    if any(ref['ref'] == 'refs/tags/' + tag for ref in refs):
         raise RuntimeError('This version already has a tag; reconcile before retrying')
 
 
@@ -89,6 +101,26 @@ def resolve_identity(environment):
     return identity, team
 
 
+def verify_app(app, version, build, team, environment):
+    app = Path(app)
+    run(['xcrun', 'stapler', 'validate', app], environment=environment)
+    run(['codesign', '--verify', '--deep', '--strict', app], environment=environment)
+    authority = run(['codesign', '-d', '-vv', app], True, environment).stderr
+    if ('TeamIdentifier=' + team not in authority.splitlines()
+            or 'Authority=Developer ID Application:' not in authority):
+        raise RuntimeError('Signed application has the wrong Developer ID team')
+    gatekeeper = run(['spctl', '--assess', '--type', 'execute', '-vv', app], True, environment)
+    if 'Notarized Developer ID' not in (gatekeeper.stdout + gatekeeper.stderr):
+        raise RuntimeError('Gatekeeper did not confirm notarized Developer ID')
+    if set(run(['lipo', '-archs', app / 'Contents/MacOS/TinyStats'], True, environment).stdout.split()) != {
+            'arm64', 'x86_64'}:
+        raise RuntimeError('Production app is not universal')
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    if ((info['CFBundleShortVersionString'], str(info['CFBundleVersion']),
+         info['CFBundleIdentifier']) != (version, str(build), 'com.niechen.tinystats')):
+        raise RuntimeError('Signed app metadata differs from release source')
+
+
 def build_release(version, build, source_commit, identity, team, environment, output=None):
     if not re.fullmatch(SEMVER, version):
         raise RuntimeError('Invalid release version')
@@ -98,7 +130,8 @@ def build_release(version, build, source_commit, identity, team, environment, ou
         raise RuntimeError('Invalid release source commit')
     output = Path(output or ROOT / 'build')
     output.mkdir(parents=True, exist_ok=True)
-    child = dict(environment)
+    # Build tools never need the repository's write-scoped GitHub token.
+    child = {key: value for key, value in environment.items() if key not in TOKEN_NAMES}
     child.pop('TINYSTATS_SIGN_IDENTITY', None)
     child['TINYSTATS_SIGN_IDENTITY'] = identity
 
@@ -111,26 +144,16 @@ def build_release(version, build, source_commit, identity, team, environment, ou
     submission_id = check_notary(submission.stdout)
     app = ROOT / 'build/TinyStats.app'
     run(['xcrun', 'stapler', 'staple', app], environment=child)
-    run(['xcrun', 'stapler', 'validate', app], environment=child)
-    run(['codesign', '--verify', '--deep', '--strict', app], environment=child)
-    authority = run(['codesign', '-d', '-vv', app], True, child).stderr
-    if ('TeamIdentifier=' + team not in authority.splitlines()
-            or 'Authority=Developer ID Application:' not in authority):
-        raise RuntimeError('Signed application has the wrong Developer ID team')
-    gatekeeper = run(['spctl', '--assess', '--type', 'execute', '-vv', app], True, child)
-    if 'Notarized Developer ID' not in (gatekeeper.stdout + gatekeeper.stderr):
-        raise RuntimeError('Gatekeeper did not confirm notarized Developer ID')
-    if set(run(['lipo', '-archs', app / 'Contents/MacOS/TinyStats'], True, child).stdout.split()) != {
-            'arm64', 'x86_64'}:
-        raise RuntimeError('Production app is not universal')
-    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    if ((info['CFBundleShortVersionString'], str(info['CFBundleVersion']),
-         info['CFBundleIdentifier']) != (version, str(build), 'com.niechen.tinystats')):
-        raise RuntimeError('Signed app metadata differs from release source')
+    verify_app(app, version, build, team, child)
 
     archive = output / ('TinyStats-' + version + '-macOS-universal.zip')
     run(['ditto', '-c', '-k', '--norsrc', '--noextattr', '--keepParent', app, archive],
         environment=child)
+    # The uploaded ZIP, not just its staging app, must pass the same checks.
+    with tempfile.TemporaryDirectory(prefix='tinystats-zip-verify-') as directory:
+        run(['ditto', '-x', '-k', archive, directory], environment=child)
+        verify_app(Path(directory) / 'TinyStats.app', version, build, team, child)
+
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest = output / 'release.json'
     manifest.write_text(json.dumps({

@@ -18,6 +18,13 @@ function git(cwd, ...args) {
 
 module.exports = {
   async prepare(_config, { cwd, nextRelease }) {
+    // Reject a tag/release collision before the release commit moves main.
+    run(
+      "python3",
+      ["scripts/semantic_release_check.py", nextRelease.version],
+      cwd,
+    );
+
     const bumped = JSON.parse(
       run("python3", ["scripts/semantic_release_bump.py", nextRelease.version], cwd),
     );
@@ -31,13 +38,14 @@ module.exports = {
       "user.email=noreply@github.com",
       "commit",
       "-m",
-      "chore(release): " + nextRelease.version,
+      "chore(release): " + nextRelease.version + " [skip ci]",
     );
 
-    run(
+    // Stream build output; the script publishes its result through a JSON file.
+    execFileSync(
       "python3",
       ["scripts/semantic_release_build.py", String(bumped.version), String(bumped.build)],
-      cwd,
+      { cwd, stdio: "inherit" },
     );
     const built = JSON.parse(
       fs.readFileSync(path.join(cwd, "build/build-result.json"), "utf8"),
@@ -58,10 +66,7 @@ module.exports = {
     nextRelease.gitHead = git(cwd, "rev-parse", "HEAD");
 
     fs.writeFileSync(path.join(cwd, "build/release-notes.md"), nextRelease.notes || "");
-    fs.writeFileSync(
-      path.join(cwd, "build/semantic-release.json"),
-      JSON.stringify({ ...bumped, ...built, tag: nextRelease.gitTag }, null, 2) + "\n",
-    );
+    return { ...bumped, ...built, tag: nextRelease.gitTag };
   },
 
   async publish(_config, { cwd, nextRelease }) {

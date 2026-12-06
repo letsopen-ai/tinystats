@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify and publish the GitHub release created for a semantic-release tag."""
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -38,9 +39,14 @@ def main():
             raise RuntimeError('Main moved after the release commit; reconcile before publishing')
         release_build.verify_release_tag(version, source)
 
-        releases = release_build.api('releases?per_page=100')
-        if any(release['tag_name'] == tag for release in releases):
-            raise RuntimeError('This version already has a release; reconcile before retrying')
+        existing = release_build.release_for_tag(tag)
+        if existing is not None:
+            if not existing.get('draft'):
+                raise RuntimeError('This version is already published; never replace its assets')
+            # A failed attempt may leave an incomplete draft. The tag is kept;
+            # only the unpublished draft release is replaced by fresh verified bytes.
+            release_build.run(
+                ['gh', 'release', 'delete', tag, '--repo', REPO, '--yes'], capture=True)
 
         output = ROOT / 'build'
         archive = output / ('TinyStats-' + version + '-macOS-universal.zip')
@@ -51,11 +57,15 @@ def main():
             if path.is_symlink() or not path.is_file():
                 raise RuntimeError('A signed release artifact is missing')
         metadata = json.loads(manifest.read_text())
-        if (metadata.get('version') != version or metadata.get('build') == ''
-                or metadata.get('sourceCommit') != source):
-            raise RuntimeError('release.json does not match the release commit')
-        if sums.read_text() != metadata.get('sha256') + '  ' + archive.name + '\n':
-            raise RuntimeError('SHA256SUMS.txt does not match release.json')
+        canonical_version, canonical_build = release_build.version_metadata(ROOT)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if ((metadata.get('version'), metadata.get('build')) != (canonical_version, canonical_build)
+                or metadata.get('file') != archive.name
+                or metadata.get('sourceCommit') != source
+                or metadata.get('sha256') != digest):
+            raise RuntimeError('release.json does not match the archive and release commit')
+        if sums.read_text() != digest + '  ' + archive.name + '\n':
+            raise RuntimeError('SHA256SUMS.txt does not match the archive')
 
         release_build.run([
             'gh', 'release', 'create', tag, '--repo', REPO, '--verify-tag',
@@ -82,6 +92,9 @@ def main():
         if published['draft'] or published['prerelease']:
             raise RuntimeError('Release publication was not confirmed')
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        stderr = getattr(error, 'stderr', None)
+        if stderr:
+            print(stderr, file=sys.stderr)
         raise SystemExit(str(error)) from None
     print(published['html_url'])
 

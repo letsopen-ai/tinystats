@@ -67,12 +67,13 @@ details.
 The exact Xcode build check (27A9275) stops the release if GitHub ships a different 27.1 build; run `Hosted release toolchain smoke` first.
 
 semantic-release computes the next version from the Conventional Commits added
-since the last tag: `fix:` is a patch, `feat:` is a minor and a breaking change is
-a major. `docs:`, `chore:`, `ci:`, `test:` and `build:` do not release on their
-own. Do not hand-edit `VERSION` or `Resources/Info.plist` for a release; the
-prepare plugin advances both and increments the plist build number, commits them
-as `chore(release): <version>`, and tags that exact commit. A merge with no
-releasable commits is a successful no-op.
+since the last tag: `fix:`, `perf:` and `revert:` are patches, `feat:` is a minor
+and a breaking change is a major. `refactor:`, `docs:`, `chore:`, `ci:`, `test:`
+and `build:` do not release on their own. Do not hand-edit `VERSION` or
+`Resources/Info.plist` for a release; the prepare plugin advances both and
+increments the plist build number, commits them as `chore(release): <version>`,
+and tags that exact commit. A merge with no releasable commits is a successful
+no-op after a fast dry-run plan.
 
 Run `scripts/verify-local.sh` on the final native inputs before merging. It is
 strongly recommended and remains the complete local gate, but it is no longer a
@@ -80,8 +81,9 @@ receipt-based release gate. The hosted release job runs the native Swift tests
 before signing; fork PRs never receive signing credentials.
 
 After publication, create the five signing secrets in the `production`
-environment with their existing names, add required reviewers, and restrict
-deployments to `main`. Verify a hosted release uses the environment and approval
+environment with their existing names, add required reviewers, restrict
+deployments to `main`, and confirm the `main` ruleset lets the GitHub Actions app
+push the release commit (or add an explicit bypass). Verify a hosted release uses the environment and approval
 gate before deleting repository-level secret copies. See
 [Release CI](RELEASE_CI.md#production-secrets-and-approval) for names and the ordered
 publication checklist.
@@ -103,8 +105,10 @@ checks remain open: Xcode 27.1 path, Metal download, notarization from hosted IP
 
 The release commit is pushed only after the signed build succeeds, so a build or
 notarization failure leaves `main` untouched. A failure after the tag or draft is
-created leaves them in place; reconcile them before retrying and never replace
-assets on a published release. Tag collisions, incomplete drafts, notarization
+created leaves them in place. Dispatch **Semantic release → Run workflow** with
+that tag: the repair job requires the tag to equal current `main`, rebuilds and
+signs, reuses the draft body, and replaces only the unpublished draft. It never
+replaces assets on a published release. Tag collisions, incomplete drafts, notarization
 rejection, stale main or a cancelled release fail closed. Job-scoped private
 credentials are removed on normal completion or cancellation. Maintainers should
 inspect failed attempts and reconcile any remaining private material before

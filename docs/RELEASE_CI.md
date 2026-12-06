@@ -23,10 +23,13 @@ before it computes or signs anything.
 
 semantic-release analyzes the commits added since the latest `vX.Y.Z` tag:
 
-- `fix:` → patch, `feat:` → minor, `BREAKING CHANGE:` or `feat!:`/`fix!:` → major.
-- `perf:`, `refactor:`, `docs:`, `test:`, `build:`, `ci:` and `chore:` do not
-  release on their own. Mark a breaking change explicitly in the commit footer.
-- A merge with no releasable commits is a successful no-op.
+- `fix:`, `perf:` and `revert:` → patch; `feat:` → minor;
+  `BREAKING CHANGE:` or `feat!:`/`fix!:` → major.
+- `refactor:`, `docs:`, `test:`, `build:`, `ci:` and `chore:` do not release on
+  their own. Mark a breaking change explicitly in the commit footer.
+- A merge with no releasable commits is a successful no-op. The release job
+  runs a dry-run plan before the Xcode toolchain and exits after it when no
+  release is needed.
 
 The release job advances the marketing version and increments the plist build
 number, commits both with `chore(release): <version>`, and tags that release
@@ -42,6 +45,11 @@ serializes releases without cancellation. The job checks out the exact successfu
 SHA with full history and no persisted credentials, installs pinned Node tooling,
 verifies Xcode 27.1, runs the native tests, and then starts
 `scripts/runner_semantic_release.py`.
+
+The preflight plan step exits early when a merge has no releasable commits.
+GitHub environments are job-scoped, so with required reviewers a no-release push
+still waits for approval; the plan avoids the macOS toolchain, native tests and
+signing work, not the approval prompt.
 
 The runner is the standard arm64 `xcode-27` image. `DEVELOPER_DIR` pins
 `/Applications/Xcode_27.1.app/Contents/Developer`; the toolchain step requires
@@ -90,8 +98,14 @@ using the same deterministic path; the ephemeral VM is discarded after the job.
 
 A build or notarization failure happens before the push, so `main` is untouched
 and a workflow retry starts from the triggering commit. A failure after the tag
-or draft is created leaves the tag and draft in place; inspect and reconcile them
-before retrying. Never replace assets on an already published release.
+or draft is created leaves the tag and draft in place. Do not re-run the failed
+workflow: its checkout is the old trigger commit and current `main` is the
+release commit. Instead, dispatch **Semantic release → Run workflow** with the
+existing `vX.Y.Z` tag. The repair job checks that the tag is exactly current
+`main`, rebuilds and signs that tree, reuses the draft release body, and replaces
+the unpublished draft with verified bytes. It refuses to touch an already
+published release. Delete nothing by hand unless the repair job reports that the
+tag is not on `main` or the release is already published.
 
 `VERSION` and `Resources/Info.plist` must agree with the release commit. Do not
 hand-edit them: the plugin advances them together and rejects a non-increasing
@@ -112,6 +126,14 @@ After publication, require approval for all outside contributors' fork workflow
 runs, including first-time contributors. Approved fork runs use the PR's own
 workflow files, so review them carefully. Keep organization runner groups
 private-only so this public repository cannot reach persistent runners.
+
+The release plugin pushes the `chore(release)` commit to `main` with the job's
+`GITHUB_TOKEN`. Keep the `main` ruleset permissive enough for the GitHub Actions
+app to push that commit, or add an explicit ruleset bypass for it. A ruleset that
+requires pull requests or status checks for every actor will reject the release
+after the signed build. If the repository later needs a stricter ruleset, use a
+GitHub App installation token with a documented bypass instead of `github.token`;
+update the workflow and this page together.
 
 ### Production secrets and approval
 

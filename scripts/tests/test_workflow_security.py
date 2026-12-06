@@ -115,6 +115,17 @@ def is_github_hosted_runner(field):
     return bool(labels) and all(GITHUB_HOSTED_RUNNER.fullmatch(label) for label in labels)
 
 
+def cleanup_script(source):
+    """Return only the first embedded Python cleanup block."""
+    text = source.split('        shell: python3 {0}\n        run: |\n', 1)[1]
+    lines = []
+    for line in text.splitlines():
+        if line.strip() and len(line) - len(line.lstrip()) < 10:
+            break
+        lines.append(line)
+    return '\n'.join(lines) + '\n'
+
+
 def workflow_security_errors(source):
     lines = workflow_lines(source)
     top = mapping_fields(lines, 0)
@@ -167,8 +178,11 @@ def workflow_security_errors(source):
             if not (all(term in parts for term in DISPATCH_GUARDS)
                     or all(term in parts for term in RELEASE_GUARDS)):
                 errors.append(f'{job}: missing trusted main event guards')
-            if production and not all(term in parts for term in (REPOSITORY_GUARD, PUBLIC_GUARD) + RELEASE_GUARDS):
-                errors.append(f'{job}: production environment requires full release guards')
+            # Manual default-branch dispatch is trusted; a production job must
+            # still carry either the full release guards or full dispatch guards.
+            if production and not (all(term in parts for term in RELEASE_GUARDS)
+                                   or all(term in parts for term in DISPATCH_GUARDS)):
+                errors.append(f'{job}: production environment requires trusted event guards')
             if production or 'workflow_run' in triggers or RELEASE_GUARDS[0] in parts:
                 if not production:
                     errors.append(f'{job}: missing production environment')
@@ -250,7 +264,7 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_always_cleanup_detaches_and_deletes_even_after_failure(self):
         source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
         # Exercise the actual independent workflow script without a real keychain.
-        cleanup = textwrap.dedent(source.split('        shell: python3 {0}\n        run: |\n', 1)[1])
+        cleanup = textwrap.dedent(cleanup_script(source))
         for fail_detach, missing in ((False, False), (True, False), (False, True)):
             with self.subTest(fail_detach=fail_detach, missing=missing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'tinystats-signing'; root.mkdir(mode=0o700)
@@ -293,7 +307,7 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_always_cleanup_skips_empty_search_list_updates(self):
         source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
-        cleanup = textwrap.dedent(source.split('        shell: python3 {0}\n        run: |\n', 1)[1])
+        cleanup = textwrap.dedent(cleanup_script(source))
         for only_temporary in (False, True):
             with self.subTest(only_temporary=only_temporary), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'tinystats-signing'; root.mkdir(mode=0o700)
@@ -338,20 +352,28 @@ class WorkflowSecurityTests(unittest.TestCase):
                     guarded = source + '    if: github.event.repository.private == false\n'
                     self.assertNotIn('build: missing public repository guard', workflow_security_errors(guarded))
 
-    def test_production_environment_requires_full_release_guards_on_any_runner(self):
+    def test_production_environment_requires_release_or_dispatch_guards(self):
         for environment in ('production', '"production"', '\n      name: production'):
             source = ('on: push\npermissions:\n  contents: read\njobs:\n  unsafe:\n'
                       '    runs-on: ubuntu-latest\n    environment: ' + environment + '\n')
             with self.subTest(environment=environment):
-                self.assertIn('unsafe: production environment requires full release guards',
+                self.assertIn('unsafe: production environment requires trusted event guards',
                               workflow_security_errors(source))
-        source = self.trusted_dispatch().replace('- xcode-27', '- ubuntu-latest')
-        source = source.replace('    steps:', '    environment: production\n    steps:')
-        self.assertIn('smoke: production environment requires full release guards', workflow_security_errors(source))
-        for term in (REPOSITORY_GUARD, PUBLIC_GUARD) + RELEASE_GUARDS:
+        for term in RELEASE_GUARDS:
             with self.subTest(term=term):
                 source = self.trusted_release().replace('- xcode-27', '- ubuntu-latest').replace(term, 'true')
-                self.assertIn('smoke: production environment requires full release guards', workflow_security_errors(source))
+                self.assertIn('smoke: production environment requires trusted event guards',
+                              workflow_security_errors(source))
+
+    def test_dispatch_job_may_use_production_with_full_dispatch_guards(self):
+        source = self.trusted_dispatch().replace(
+            '    steps:',
+            '    environment: production\n'
+            '    permissions:\n      contents: write\n      actions: read\n    steps:')
+        self.assertEqual(workflow_security_errors(source), [])
+        for term in (REPOSITORY_GUARD, PUBLIC_GUARD) + DISPATCH_GUARDS:
+            with self.subTest(term=term):
+                self.assertTrue(workflow_security_errors(source.replace(term, 'true')))
 
     def trusted_dispatch(self):
         return textwrap.dedent("""\

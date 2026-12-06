@@ -20,8 +20,8 @@ def numbers(version):
 
 def bump(root, version):
     current = (root / 'VERSION').read_text().strip()
-    if numbers(version) < numbers(current):
-        raise RuntimeError('Next version must not move backwards from the current version')
+    if numbers(version) <= numbers(current):
+        raise RuntimeError('Next version must be greater than the current version')
     path = root / 'Resources/Info.plist'
     info = plistlib.loads(path.read_bytes())
     if info.get('CFBundleIdentifier') != 'com.niechen.tinystats':
