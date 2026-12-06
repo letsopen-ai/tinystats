@@ -22,8 +22,12 @@ jobs:
           persist-credentials: false
       - name: Check workflow security policy
         run: python3 -m unittest scripts/tests/test_workflow_security.py -v
-      - name: Check local validation evidence for an unpublished version
-        run: python3 scripts/local_release_validation.py check --allow-published
+      - name: Run release and workflow unit tests
+        run: >-
+          python3 -m unittest
+          scripts/tests/test_workflow_security.py
+          scripts/tests/test_semantic_release.py
+          -v
       - name: Record scope
         run: |
-          echo 'Workflow policy, metadata and local validation receipt checks only. Native tests run locally on the maintainer Mac; the hosted macOS job builds/signs/releases.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Workflow policy checks only. The hosted macOS release job runs the native tests before semantic-release builds, signs and publishes.' >> "$GITHUB_STEP_SUMMARY"

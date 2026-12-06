@@ -200,7 +200,7 @@ build/TinyStats.app/Contents/MacOS/TinyStats --preview              # persistent
 
 The code is split into `Sources/TinyStatsCore` (models, collectors, settings, history), `Sources/CTinyStats` (system API wrappers) and `Sources/TinyStats` (AppKit UI and the sampling worker). Start with [Design](docs/DESIGN.md), [Performance](docs/PERFORMANCE.md) and [Compatibility](docs/COMPATIBILITY.md).
 
-Automatic push/PR [release source checks](docs/RELEASE_CI.md) run on GitHub-hosted Ubuntu and check source metadata and committed local release validation receipts. Native tests run locally; the GitHub-hosted macOS release workflow builds, signs and publishes releases. Keep using `verify-local.sh` for the complete required gate.
+Automatic push/PR [release source checks](docs/RELEASE_CI.md) run on GitHub-hosted Ubuntu and check the workflow security policy and Conventional Commit subjects. Native tests run locally; a `Prepare release` bot PR updates the version and changelog, and after that PR merges the GitHub-hosted macOS release job runs `swift test`, builds/signs/notarizes the app and publishes the verified release. Keep using `verify-local.sh` for the complete local gate.
 
 ## Contributing
 

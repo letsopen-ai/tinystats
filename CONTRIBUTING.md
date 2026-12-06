@@ -50,7 +50,7 @@ Keep the source manifest and local logs under `build/ci` locally. In the PR, sum
 
 For collection/UI performance changes, run real diagnostics and measure the Release app with `scripts/benchmark-app.py`, following [Performance](docs/PERFORMANCE.md). Distinguish measured costs from targets, and real native UI/hardware checks from synthetic fixtures. A pass on one host is not native macOS 14/15 or Intel validation.
 
-Documentation-only changes need `git diff --check` and a factual/link review, without rebuilding an unchanged app. There is currently no dedicated repository-wide doc/link checker. Automatic push/PR [release source checks](docs/RELEASE_CI.md) check workflow policy, metadata and local release validation receipts; native tests run locally. The complete local check remains the required gate.
+Documentation-only changes need `git diff --check` and a factual/link review, without rebuilding an unchanged app. There is currently no dedicated repository-wide doc/link checker. Automatic push/PR [release source checks](docs/RELEASE_CI.md) check the workflow security policy, and PRs also check Conventional Commit subjects. Native tests run locally and again in the hosted release job before signing. The complete local check remains the recommended gate before merge.
 
 ## CI and hosted releases
 
@@ -66,9 +66,9 @@ checklist and temporary signing credentials.
 ## Pull request workflow
 
 1. Search existing issues and discuss large changes before implementing them. Small fixes and documentation improvements can go straight to a focused PR.
-2. Work on a feature branch and keep changes limited to one problem. Include tests and documentation where behavior changes.
+2. Work on a feature branch and keep changes limited to one problem. Include tests and documentation where behavior changes. Use Conventional Commit subjects (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `build:`, `ci:`, `chore:`); semantic-release uses them to choose the next version. Mark breaking changes with `!` or a `BREAKING CHANGE:` footer.
 3. Complete the appropriate validation above, then use the [PR template](.github/pull_request_template.md) to explain the problem, result, evidence and remaining limits. Draft PRs are welcome when you need help reproducing a hardware issue or completing validation.
-4. Respond to review and update your branch. Maintainers review and merge into `main`; never force-push `main`.
+4. Respond to review and update your branch. Maintainers review and merge into `main`; never force-push `main`. A merged `feat:` or `fix:` opens a separate `chore(release)` PR; merging that prepared release PR starts the signed release.
 
 
 ## Hardware diagnostics
