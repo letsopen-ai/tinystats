@@ -38,11 +38,11 @@ It has no signing secrets and cannot publish anything:
    required for the ruleset's `source-checks` context.
 
 Review the generated version, changelog and the branch's source checks, then
-merge. The PR is metadata only; it does not sign or publish. The organization
-currently blocks the GitHub Actions app from creating pull requests. Add a
-fine-grained `RELEASE_TOKEN` secret with contents and pull-request write access
-to let the workflow open the PR (and let its branch push trigger checks), or run
-the preparation commands locally and open the same branch/PR by hand:
+merge. The PR is metadata only; it does not sign or publish. The repository's
+organization policy must allow GitHub Actions to create pull requests (enabled
+on 2026-12-06). If that policy is unavailable, add a fine-grained
+`RELEASE_TOKEN` secret with contents, pull-request and actions write access, or
+run the preparation commands locally and open the same branch/PR by hand:
 
 ```sh
 git fetch origin main --tags
@@ -55,7 +55,8 @@ git push origin release/v<version>
 gh pr create --base main --title 'chore(release): <version>' --body-file build/release-notes.md
 ```
 
-The workflow uses `RELEASE_TOKEN` when present and falls back to `github.token`.
+The workflow uses `RELEASE_TOKEN` when present and otherwise the job-scoped
+`github.token`.
 
 If another releasable commit lands while the release PR is open, the next
 `Prepare release` run closes the stale PR and opens a refreshed one with complete

@@ -44,14 +44,11 @@ jobs:
       - name: Open or refresh the release pull request
         if: steps.plan.outputs.release == 'true'
         env:
-          # The organization blocks the Actions app from creating pull requests.
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          # A PAT can be used when the organization blocks Actions-created PRs;
+          # otherwise the job-scoped token suffices.
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::RELEASE_TOKEN is required because the organization blocks Actions-created pull requests."
-            exit 1
-          fi
           OPEN=$(gh pr list --state open --search "chore(release): in:title" --json number --jq '.[0].number // empty')
           if [ -n "$OPEN" ]; then
             echo "Closing stale release pull request #$OPEN before preparing $VERSION."
