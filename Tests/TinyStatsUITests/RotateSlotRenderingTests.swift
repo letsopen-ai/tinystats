@@ -259,12 +259,30 @@ private func inkPixels(_ image: CGImage) -> Int {
     view.readouts = readouts
     #expect(view.preferredWidth == width, "\(label) \(value)")
   }
-  // Every label the Weather code can produce fits the reserved column.
-  for condition in ["thunderstormsnow", "clearsky_day", "partlycloudy_night", "heavyrain"] {
-    let label = WeatherPoint(date: Date(), celsius: 1, symbol: condition).condition
+  // Every label the real readout can produce fits the reserved column.
+  var settings = Settings()
+  settings.weather.enabled = true
+  settings.weather.source = .manual
+  let now = Date()
+  let symbols: [String?] = [
+    "clearsky_day", "clearsky_night", "fair_day", "fair_night", "partlycloudy_day",
+    "partlycloudy_night", "cloudy", "fog", "heavyrainandthunder", "sleet", "heavysnow",
+    "lightrain", "somethingnew", nil,
+  ]
+  for symbol in symbols {
+    var snapshot = Snapshot()
+    snapshot.timestamp = now
+    snapshot.uptime = 100
+    snapshot.weather.settings = settings.weather
+    snapshot.weather.receivedAt = 100
+    snapshot.weather.forecast = WeatherForecast(
+      generatedAt: now,
+      points: [WeatherPoint(date: now.addingTimeInterval(-60), celsius: 1, symbol: symbol)])
+    let label = MenuBarReadout.make(
+      module: .weather, snapshot: snapshot, settings: settings, history: []
+    ).label
     #expect(
-      RotateSlotView.weatherLabelTemplates.contains(label)
-        || ["Rain", "Snow", "Clear", "Fog"].contains(label), "\(label)")
+      RotateSlotView.weatherLabelTemplates.contains(label), "\(symbol ?? "nil"): \(label)")
   }
 }
 
