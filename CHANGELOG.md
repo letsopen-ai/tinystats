@@ -4,6 +4,7 @@ All notable changes to TinyStats. Versions marked "preview" were development bui
 
 ## Unreleased
 
+- Replaced the manual, receipt-gated production pipeline with semantic-release. Merging Conventional Commits to `main` now computes the next version, advances `VERSION` and the plist build, runs the native tests, builds/signs/notarizes the universal app, tags the release commit and publishes verified assets. Pull requests check commit subjects; the old release guard and local receipt scripts are removed.
 - Show the running version in the status-item right-click menu and at the top-right of the Settings window, so it is visible without opening About or Software Update.
 
 ## 0.38.0 — 2026-12-06

@@ -1,6 +1,6 @@
 # Distribution and release checklist
 
-TinyStats can be built from source with an ad-hoc signature (see the [README](../README.md#install)). The automatic production-release pipeline below requires Developer ID signing and Apple notarization; configuration alone does not complete the release-readiness checklist.
+TinyStats can be built from source with an ad-hoc signature (see the [README](../README.md#install)). The automatic semantic-release pipeline below requires Developer ID signing and Apple notarization; configuration alone does not complete the release-readiness checklist.
 
 ## Reproducible build
 
@@ -23,7 +23,7 @@ CPU/Memory/Network app grouping retains the existing bounded sampling and persis
 
 - [x] Developer ID signing completes unattended and notarization credentials are configured.
 - [x] Build with `TINYSTATS_SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh --universal`, submit the ZIP with `xcrun notarytool submit build/TinyStats.zip --keychain-profile <profile> --wait`, staple the app (`xcrun stapler staple build/TinyStats.app`), repackage, and confirm with `spctl --assess --type execute -vv build/TinyStats.app`.
-- [x] `scripts/verify-local.sh` passes on the release native inputs on the MacBook; the committed receipt matches the release source.
+- [x] `scripts/verify-local.sh` passes on the final native inputs on the maintainer Mac before merge; the hosted release job also runs `swift test` before signing.
 - [ ] Tests and the Release `--diagnose` run pass natively on macOS 14 (arm64), macOS 15 (arm64) and an Intel Mac for the release commit. A universal build compiled on one host is not runtime evidence for other OS versions or architectures; see [Compatibility](COMPATIBILITY.md).
 - [ ] Validate the System redesign in light/dark and purple/green/graphite accents, including Overview resize, toolbar actions, sidebar/History navigation, all inset Settings forms, picture styles, Separate/One layout with compact geometry, switches, Save/Apply/Cancel, authorization actions and unavailable hardware. Offscreen render fixtures are supplementary evidence.
 - [ ] Spot-check representative hardware: more than one Apple Silicon generation, a laptop with a battery, and a fan-equipped model.
@@ -53,30 +53,31 @@ complete the other hardware, older-OS, Intel runtime or UX checks above.
 
 Branch pushes and PRs, including fork PRs once the repository is public and the
 run is approved, run `Release source checks` on `ubuntu-latest` for workflow
-policy, metadata and local validation receipts.
+policy. A PR also runs `Commit messages` to require Conventional Commit subjects.
 A successful main-push `workflow_run` from `letsopen-ai/tinystats` may start
-`Production release` on the GitHub-hosted arm64 `xcode-27` image with Xcode 27.1
+`Semantic release` on the GitHub-hosted arm64 `xcode-27` image with Xcode 27.1
 build 27A9275 pinned. Both macOS workflows require a public repository and skip
 while private. Merge the migration only after publication. The release job uses
 the `production` environment, job-level concurrency and a 180-minute timeout.
-It verifies the triggering CI and current main against GitHub, then skips a
-version that already has a valid published tag/release. It checks out the exact
-source and verifies the committed local validation receipt before loading signing
-secrets. Metal is downloaded if missing and its selection is validated before
-credentials are materialized. See [Release CI](RELEASE_CI.md) for the hosted path.
+It checks out the exact triggering source, verifies current main, installs pinned
+Node tooling, checks the toolchain and runs `swift test` before loading signing
+credentials. See [Release CI](RELEASE_CI.md) for the hosted path and security
+details.
 
 The exact Xcode build check (27A9275) stops the release if GitHub ships a different 27.1 build; run `Hosted release toolchain smoke` first.
 
-After committing native release inputs, run `python3 scripts/local_release_validation.py record`
-on the maintainer's Mac. It runs the complete `scripts/verify-local.sh` gate and
-writes `docs/validation/local-release-validation.json`; commit that receipt. The
-workflow checks it against the version and native inputs before accessing signing
-credentials. A new version without a matching receipt will not be released.
-The hosted build does not replace the local native test gate. Fork PRs do not
-receive signing credentials.
+semantic-release computes the next version from the Conventional Commits added
+since the last tag: `fix:` is a patch, `feat:` is a minor and a breaking change is
+a major. `docs:`, `chore:`, `ci:`, `test:` and `build:` do not release on their
+own. Do not hand-edit `VERSION` or `Resources/Info.plist` for a release; the
+prepare plugin advances both and increments the plist build number, commits them
+as `chore(release): <version>`, and tags that exact commit. A merge with no
+releasable commits is a successful no-op.
 
-These workflow and script changes affect the receipt fingerprint: before the first
-hosted release, record and commit a fresh receipt on the final tree.
+Run `scripts/verify-local.sh` on the final native inputs before merging. It is
+strongly recommended and remains the complete local gate, but it is no longer a
+receipt-based release gate. The hosted release job runs the native Swift tests
+before signing; fork PRs never receive signing credentials.
 
 After publication, create the five signing secrets in the `production`
 environment with their existing names, add required reviewers, and restrict
@@ -88,51 +89,50 @@ publication checklist.
 The job exclusively creates `$RUNNER_TEMP/tinystats-signing` with mode 0700,
 imports the Developer ID identity into a temporary keychain with a random
 password, checks its fingerprint and certificate subject OU, creates a temporary
-notarization profile from the App Store Connect API key, and
-runs `scripts/release_signed.py --actions-direct`. Python finally blocks and an
-always-run workflow step remove the keychain and credential files. It builds
-universal Release output, requires Accepted Apple notarization, staples and validates the ticket, and verifies
-Gatekeeper, signature, team, version and architectures. The ZIP, SHA-256 sums
-and public manifest are uploaded to a draft GitHub Release and downloaded for
+notarization profile from the App Store Connect API key, and runs
+`scripts/runner_semantic_release.py`. Python finally blocks and an always-run
+workflow step remove the keychain and credential files. The build is universal,
+requires Accepted Apple notarization, staples and validates the ticket, and
+verifies Gatekeeper, signature, team, version and architectures. The ZIP, SHA-256
+sums and public manifest are uploaded to a draft GitHub Release and downloaded for
 byte comparison before publication. No privileged traffic service is bundled.
 A successful workflow or configuration alone does not qualify the migration:
 verify a new signed release and independently download its assets. Hosted-only
 checks remain open: Xcode 27.1 path, Metal download, notarization from hosted IPs,
 3-core M1 runtime and a universal build within 14 GB disk.
 
-`VERSION` and `Resources/Info.plist` must agree. Advance both marketing versions
-and the plist build number in a reviewed main change to publish a new version.
-A previously tagged `vX.Y.Z` is skipped; existing artifacts are never replaced.
-Tag collisions, incomplete drafts, notarization rejection, stale main or a
-cancelled release request fail closed. Inspect and reconcile failed drafts and
-attempts before retrying; automatic retry does not overwrite them. Job-scoped
-private credentials are removed on normal completion or cancellation. Maintainers
-should inspect failed attempts and reconcile any remaining private material before
+The release commit is pushed only after the signed build succeeds, so a build or
+notarization failure leaves `main` untouched. A failure after the tag or draft is
+created leaves them in place; reconcile them before retrying and never replace
+assets on a published release. Tag collisions, incomplete drafts, notarization
+rejection, stale main or a cancelled release fail closed. Job-scoped private
+credentials are removed on normal completion or cancellation. Maintainers should
+inspect failed attempts and reconcile any remaining private material before
 retrying.
 
-Actions → Production release reports the result. A skipped version is not a new
+Actions → Semantic release reports the result. A skipped version is not a new
 release. The physical-device, minimum-OS/Intel runtime and UX checks above
 remain separate from this automation.
 
 ## Welcome redesign candidate — 0.37.0 (72)
 
-The five-step magnified-menu-bar tour was developed with owned, bounded example fixtures on an Apple M4 / macOS 27.2 host. Light/dark and solid fallback galleries supplement the layout and preference-path tests. This work deliberately does not refresh the historical release validation receipt: the coordinator must run the final-tree complete local gate before release. Native macOS 14/15, Intel, login approval and notification/location permission flows remain separate runtime checks. No app was installed and no permission was requested by the tour fixtures.
+The five-step magnified-menu-bar tour was developed with owned, bounded example fixtures on an Apple M4 / macOS 27.2 host. Light/dark and solid fallback galleries supplement the layout and preference-path tests. This work was not accompanied by a full final-tree local gate: run it before release. Native macOS 14/15, Intel, login approval and notification/location permission flows remain separate runtime checks. No app was installed and no permission was requested by the tour fixtures.
 
 ## Menu bar click routing candidate — 0.37.1 (73)
 
-Combined-item routing and one-click dropdown switching have pure calculation and owned-window event/render fixtures that drive the real AppDelegate/PopoverInteraction entry points. Fix 1 covers event-source eligibility, handling-time screen coordinates, close-in-flight reopening and diagnostic close accounting; an environment-only unified-log trace supports manual real-click verification (see [Menu Bar](MENU-BAR.md#maintainer-real-click-trace)). The requested scoped validation (strict Swift format, warning-as-error build, selected MenuBar/Popover/StatusItem/Detail/History/Settings tests and gated light/dark evidence) is separate from the complete release gate. Per the task constraint, `scripts/verify-local.sh`, universal packaging, real-collector diagnostics and Release benchmarking were not run for this candidate. No installed app or real menu bar was touched. Native physical clicks, macOS 14/15 and Intel runtime validation remain open; this candidate does not refresh a release-readiness receipt.
+Combined-item routing and one-click dropdown switching have pure calculation and owned-window event/render fixtures that drive the real AppDelegate/PopoverInteraction entry points. Fix 1 covers event-source eligibility, handling-time screen coordinates, close-in-flight reopening and diagnostic close accounting; an environment-only unified-log trace supports manual real-click verification (see [Menu Bar](MENU-BAR.md#maintainer-real-click-trace)). The requested scoped validation (strict Swift format, warning-as-error build, selected MenuBar/Popover/StatusItem/Detail/History/Settings tests and gated light/dark evidence) is separate from the complete release gate. Per the task constraint, `scripts/verify-local.sh`, universal packaging, real-collector diagnostics and Release benchmarking were not run for this candidate. No installed app or real menu bar was touched. Native physical clicks, macOS 14/15 and Intel runtime validation remain open; this candidate was not accompanied by a full final-tree gate.
 
 ## Native split candidate — 0.37.2 (74)
 
-The main window and embedded Settings use a flush 132pt sidebar with a single full-height 1pt divider, including the transparent titlebar band. Owned-window ScreenCaptureKit fixtures in light/dark capture the real MainWindow over a synthetic gradient, plus injected solid accessibility fallbacks, with existing authorization only. Scoped validation consists of strict recursive Swift format lint, a warning-as-error build and the requested Sidebar/Glass/SystemStyle/MainWindow/Detail/Preferences/Navigation tests. This candidate does not refresh the historical release validation receipt. Per the task constraint, `scripts/verify-local.sh`, universal packaging, real-collector diagnostics and Release benchmarking were not run. Physical full-screen transitions, native macOS 14/15 and Intel runtime/appearance validation remain open. No installed app or real menu bar was touched.
+The main window and embedded Settings use a flush 132pt sidebar with a single full-height 1pt divider, including the transparent titlebar band. Owned-window ScreenCaptureKit fixtures in light/dark capture the real MainWindow over a synthetic gradient, plus injected solid accessibility fallbacks, with existing authorization only. Scoped validation consists of strict recursive Swift format lint, a warning-as-error build and the requested Sidebar/Glass/SystemStyle/MainWindow/Detail/Preferences/Navigation tests. This candidate was not accompanied by a full final-tree gate. Per the task constraint, `scripts/verify-local.sh`, universal packaging, real-collector diagnostics and Release benchmarking were not run. Physical full-screen transitions, native macOS 14/15 and Intel runtime/appearance validation remain open. No installed app or real menu bar was touched.
 
 ## Power visibility & energy profiles candidate — 0.37.3 (75)
 
-Per-source Power visibility and the dropdown Energy Mode section were developed on an Apple M4 Mac mini (no battery) / macOS 27.2 with pure parser/state tests, injected fake readers/appliers and owned light/dark/solid/glass renders. No energy-mode change was executed and no authorization prompt was shown: the privileged `osascript` path is untested on hardware. Laptop source transitions, High Power hardware, macOS 14/15 and Intel `pmset` key layouts, and the real administrator prompt remain open native checks. Scoped validation only (strict Swift format, warning-as-error build, the requested filtered and full `swift test`); `scripts/verify-local.sh`, packaging, diagnostics and benchmarks were not run, and the release receipt is not refreshed.
+Per-source Power visibility and the dropdown Energy Mode section were developed on an Apple M4 Mac mini (no battery) / macOS 27.2 with pure parser/state tests, injected fake readers/appliers and owned light/dark/solid/glass renders. No energy-mode change was executed and no authorization prompt was shown: the privileged `osascript` path is untested on hardware. Laptop source transitions, High Power hardware, macOS 14/15 and Intel `pmset` key layouts, and the real administrator prompt remain open native checks. Scoped validation only (strict Swift format, warning-as-error build, the requested filtered and full `swift test`); `scripts/verify-local.sh`, packaging, diagnostics and benchmarks were not run, and the full final-tree gate was not rerun.
 
 ## Immediate dropdown candidate — 0.37.4 (76)
 
-Native popover animation is disabled for show and hide; Separate/One icon-to-icon switches reuse the visible presentation. Scoped validation covers strict Swift format lint, a warning-as-error build and full native Swift tests with owned light/dark evidence. The capture-enabled suite passed 774 Swift Testing and 57 XCTest tests with `--no-parallel`: concurrent galleries exceeded the existing ClockWorker tests’ one-minute limits. Stills establish layout only; configuration and synchronous lifecycle regressions check the animation policy. This candidate does not refresh the release receipt. The maintainer must run the final-tree `scripts/verify-local.sh`; packaging, real diagnostics, Release benchmarks and physical status-item/macOS 14/15/Intel checks remain separate.
+Native popover animation is disabled for show and hide; Separate/One icon-to-icon switches reuse the visible presentation. Scoped validation covers strict Swift format lint, a warning-as-error build and full native Swift tests with owned light/dark evidence. The capture-enabled suite passed 774 Swift Testing and 57 XCTest tests with `--no-parallel`: concurrent galleries exceeded the existing ClockWorker tests’ one-minute limits. Stills establish layout only; configuration and synchronous lifecycle regressions check the animation policy. This candidate was not accompanied by a full final-tree gate. The maintainer must run the final-tree `scripts/verify-local.sh`; packaging, real diagnostics, Release benchmarks and physical status-item/macOS 14/15/Intel checks remain separate.
 
 ## Native updater candidate — 0.37.5 (77)
 
@@ -154,4 +154,4 @@ in the implementation notes.
 
 ## Regular menu-bar weight candidate — 0.37.6 (78)
 
-Regular is the default of the persisted Settings › Menu Bar › Weight control below Layout. Regular / Medium / Semibold immediately update readout fonts, SF Symbols, clock hands and graphic lines in Separate and One layouts and the live preview; missing/unknown saved values fall back to Regular. Network width reservations follow the selected weight. A clock-tick typography refresh was later limited so unchanged weights do not redraw non-clock items. Owned-view light/dark 2x stills cover all three weights without real status-bar interaction. The full `scripts/verify-local.sh` passed on the final tree: 91 Python tests OK; 844 Swift tests in 5 suites passed (verify2.log). No release validation receipt was created. Local checks prove only their validation host; Release measurements remain separate. Real status-bar captures on native macOS 14/15/Intel and 1x displays remain manual checks, especially thin 7–8pt calendar digits and vertical label legibility.
+Regular is the default of the persisted Settings › Menu Bar › Weight control below Layout. Regular / Medium / Semibold immediately update readout fonts, SF Symbols, clock hands and graphic lines in Separate and One layouts and the live preview; missing/unknown saved values fall back to Regular. Network width reservations follow the selected weight. A clock-tick typography refresh was later limited so unchanged weights do not redraw non-clock items. Owned-view light/dark 2x stills cover all three weights without real status-bar interaction. The full `scripts/verify-local.sh` passed on the final tree: 91 Python tests OK; 844 Swift tests in 5 suites passed (verify2.log). No separate release receipt was created. Local checks prove only their validation host; Release measurements remain separate. Real status-bar captures on native macOS 14/15/Intel and 1x displays remain manual checks, especially thin 7–8pt calendar digits and vertical label legibility.

@@ -29,10 +29,9 @@ jobs:
         run: |
           python3 scripts/hosted_release_toolchain.py
           swift --version
-      - name: Check request-guard fixtures
+      - name: Record scope
         run: |
-          python3 -m unittest discover -s scripts/tests -p 'test_actions_release_guard.py' -q
           {
             echo '### Hosted release toolchain smoke passed'
-            echo 'Toolchain and fixture checks only; no signing, notarization or publication was performed.'
+            echo 'Toolchain check only; no signing, notarization or publication was performed.'
           } >> "$GITHUB_STEP_SUMMARY"

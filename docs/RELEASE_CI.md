@@ -1,92 +1,112 @@
-# Local validation and hosted release CI
+# Release CI and semantic-release
 
-`Release source checks` (`mac-ci-smoke.yml`, retained path) checks workflow policy,
-metadata and local validation receipts on `ubuntu-latest` for pushes and PRs.
-Native tests remain local on the maintainer Mac. All repository workflows use
-standard GitHub-hosted runners; no self-hosted runner is needed.
+TinyStats uses [semantic-release](https://semantic-release.gitbook.io/) to own
+version calculation, the release commit, the Git tag and the GitHub Release.
+Conventional Commit subjects on `main` decide the next version; no one edits
+`VERSION` or `Info.plist` for a release.
 
-## Prepare local release validation
+## Checks on every change
 
-Commit native source, tests, resources, packaging, workflows and scripts, then
-run on the maintainer Mac:
+`Release source checks` (`mac-ci-smoke.yml`) runs on GitHub-hosted Ubuntu for
+pushes and pull requests. It validates the workflow security policy and records
+that native tests are not run there. `Commit messages` (`commit-messages.yml`)
+rejects pull-request commits whose subjects do not follow Conventional Commits.
+Neither check receives signing credentials.
 
-```sh
-python3 scripts/local_release_validation.py record
-git add docs/validation/local-release-validation.json
-git commit -m 'ci(release): record local native validation'
-```
+Run the full `scripts/verify-local.sh` gate on the maintainer Mac before merging
+source, test, resource, packaging or validation changes. It is strongly
+recommended, but it is no longer a release gate: semantic-release does not read a
+local receipt. The hosted release job runs `swift test --build-system native`
+before it computes or signs anything.
 
-The record command runs the complete `scripts/verify-local.sh` gate. Logs stay
-in ignored `build/local-release-validation`. Never fabricate or manually edit a
-passing receipt. The receipt binds the version and recipe to tracked native
-input tree entries, including workflows and scripts. Changed inputs require a
-new local run. Documentation-only and receipt commits do not change that
-fingerprint. This proves the recorded host and recipe, not other hardware or OS
-runtime support.
+## Version rules
 
-An already-tagged version may pass source metadata checks without a new receipt;
-production independently verifies its published assets and skips it. A new
-version needs a matching committed receipt before signing credentials are loaded.
-PR/manual source checks never authorize publication.
+semantic-release analyzes the commits added since the latest `vX.Y.Z` tag:
 
-These workflow/script changes affect the local validation receipt fingerprint: before the first hosted release, the maintainer must run `python3 scripts/local_release_validation.py record` on the final tree and commit the fresh receipt; otherwise the release stops safely at the receipt check before signing secrets are touched.
+- `fix:` → patch, `feat:` → minor, `BREAKING CHANGE:` or `feat!:`/`fix!:` → major.
+- `perf:`, `refactor:`, `docs:`, `test:`, `build:`, `ci:` and `chore:` do not
+  release on their own. Mark a breaking change explicitly in the commit footer.
+- A merge with no releasable commits is a successful no-op.
+
+The release job advances the marketing version and increments the plist build
+number, commits both with `chore(release): <version>`, and tags that release
+commit. A tag therefore points at the exact tree that was built; this is why the
+repository uses a small local semantic-release plugin instead of
+`@semantic-release/git`, which tags the commit before the version bump.
 
 ## Hosted production flow
 
-A successful main-push `workflow_run` from `letsopen-ai/tinystats` can start
-`Production release` in the `production` environment. Its job-level concurrency
+A successful main-push `workflow_run` from `letsopen-ai/tinystats` starts
+`Semantic release` in the `production` environment. Its job-level concurrency
 serializes releases without cancellation. The job checks out the exact successful
-SHA with full history and no persisted credentials, verifies eligibility against
-GitHub's current main and run metadata, and checks the local validation receipt.
-The same request/source checks run again before signing and publication.
+SHA with full history and no persisted credentials, installs pinned Node tooling,
+verifies Xcode 27.1, runs the native tests, and then starts
+`scripts/runner_semantic_release.py`.
 
-The runner is the standard arm64 `xcode-27` image: a 3-core M1 with 7 GB RAM and
-14 GB SSD. `DEVELOPER_DIR` pins `/Applications/Xcode_27.1.app/Contents/Developer`;
-the toolchain step requires Xcode 27.1 build 27A9275. It downloads the Metal
-component if absent, then validates and selects its search path and identifier,
-before any signing secrets are materialized. Production has a 180-minute job
-timeout, a 20-minute toolchain step limit, a 900-second Metal download limit and
-a 9,000-second release subprocess limit.
-The temporary keychain unlock timeout is 10,800 seconds. No larger or xlarge
-runner is allowed.
-
-The exact Xcode build check (27A9275) intentionally stops the release if GitHub ships a different 27.1 build; run `Hosted release toolchain smoke` first.
+The runner is the standard arm64 `xcode-27` image. `DEVELOPER_DIR` pins
+`/Applications/Xcode_27.1.app/Contents/Developer`; the toolchain step requires
+Xcode 27.1 build 27A9275 and selects the Metal toolchain before signing secrets
+are materialized. The job has a 180-minute timeout, a 20-minute toolchain limit,
+a 30-minute native-test limit and a 9,000-second semantic-release subprocess
+limit. The temporary keychain unlock timeout is 10,800 seconds. Larger runners
+are not allowed.
 
 The entry point requires non-root GitHub-hosted Actions execution and an owned,
 real `$RUNNER_TEMP`. It restricts that directory to mode 0700 and exclusively
-creates `$RUNNER_TEMP/tinystats-signing` (0700), refusing any existing path.
-The Developer ID `.p12` and App Store Connect `AuthKey.p8` are mode 0600.
-A temporary `release-signing.keychain-db` there uses a fresh random password.
-The job imports the certificate, sets the partition list, adds the keychain to
-the user search list, and verifies the identity SHA-1 and certificate subject OU
-against `MACOS_CERTIFICATE_FINGERPRINT` and `APPLE_TEAM_ID` before signing.
+creates `$RUNNER_TEMP/tinystats-signing` (0700), refusing any existing path. Raw
+signing secrets are removed from child process environments before
+semantic-release runs. The Developer ID `.p12` and App Store Connect
+`AuthKey.p8` are mode 0600. A temporary `release-signing.keychain-db` uses a
+fresh random password. The job imports the certificate, sets the partition list,
+adds the keychain to the user search list, and verifies the identity SHA-1 and
+certificate subject OU against `MACOS_CERTIFICATE_FINGERPRINT` and
+`APPLE_TEAM_ID` before signing.
 
 `notarytool store-credentials` creates `tinystats-ci` in that temporary keychain
 from the App Store Connect API key, key ID and issuer ID. There is no dependency
-on a saved profile or login keychain. Raw signing secrets are removed from child
-process environments. Python context-manager `finally` blocks detach/delete the
-keychain and remove both credential files and staging. An independent
-`Clean up signing material` step with `if: always()` repeats cleanup using the
-same deterministic path; the ephemeral VM is discarded after the job.
+on a saved profile or login keychain. Python context-manager `finally` blocks
+detach/delete the keychain and remove both credential files and staging. An
+independent `Clean up signing material` step with `if: always()` repeats cleanup
+using the same deterministic path; the ephemeral VM is discarded after the job.
 
-`scripts/release_signed.py --actions-direct` retains the universal build,
-notarization, stapling, signature/team/Gatekeeper checks and verified draft
-publication. Assets remain `TinyStats-<version>-macOS-universal.zip`, `release.json`
-and `SHA256SUMS.txt`. See [Distribution](DISTRIBUTION.md#automatic-production-releases).
+### What the release plugin does
 
-`Hosted release toolchain smoke` (`hosted-release-smoke.yml`) is a secret-free,
-main-only manual check of arm64, Xcode, Metal, Swift and request-guard fixtures.
-It has read-only contents permission and no environment. The former self-hosted release runner
-crash-report workflow has been removed.
+1. `@semantic-release/commit-analyzer`, `release-notes-generator` and `changelog`
+   compute the version and update `CHANGELOG.md`.
+2. The local prepare plugin runs `scripts/semantic_release_bump.py`, commits
+   `VERSION`, `Resources/Info.plist` and `CHANGELOG.md`, and builds from that
+   release commit.
+3. `scripts/semantic_release_build.py` builds the universal Release app,
+   requires Accepted Apple notarization, staples and validates the ticket, and
+   verifies Gatekeeper, signature, team, version and both architectures. It writes
+   `TinyStats-<version>-macOS-universal.zip`, `release.json` and
+   `SHA256SUMS.txt` under ignored `build/`.
+4. Only after the signed build succeeds does the plugin push the release commit
+   to `main`. semantic-release then creates and pushes `v<version>` on that
+   commit.
+5. The publish plugin creates a draft GitHub Release, uploads the three assets,
+   downloads them again for byte comparison, rechecks that `main` and the tag still
+   point at the release commit, and publishes with `--latest`.
+
+A build or notarization failure happens before the push, so `main` is untouched
+and a workflow retry starts from the triggering commit. A failure after the tag
+or draft is created leaves the tag and draft in place; inspect and reconcile them
+before retrying. Never replace assets on an already published release.
+
+`VERSION` and `Resources/Info.plist` must agree with the release commit. Do not
+hand-edit them: the plugin advances them together and rejects a non-increasing
+version. Existing artifacts are never replaced. Tag collisions, incomplete
+drafts, notarization rejection, stale `main` or a cancelled release fail closed.
+Actions → Semantic release reports the result; a skipped version is not a new
+release.
 
 ## Public repository safety
 
-Merge this migration only after the repository is public. Both macOS jobs also
-require `github.event.repository.private == false`, so merging early skips them
-without allocating paid macOS minutes. Standard hosted runners are free and
-unlimited for public repositories. A private repository would bill about $0.062
-per minute for standard macOS, roughly $1–2 per release; the public-only guard
-prevents that cost. Larger runners remain paid even for public repositories.
+Both macOS workflows require `github.event.repository.private == false`, so
+merging before publication skips them without allocating paid macOS minutes.
+Standard hosted runners are free for public repositories. A private repository
+would bill for standard macOS minutes; the public-only guard prevents that cost.
+Larger runners remain paid even for public repositories.
 
 After publication, require approval for all outside contributors' fork workflow
 runs, including first-time contributors. Approved fork runs use the PR's own
@@ -100,14 +120,13 @@ Keep these five names unchanged:
 - `MACOS_CERTIFICATE_P12_BASE64` and `MACOS_CERTIFICATE_PASSWORD`
 - `APPLE_NOTARY_API_KEY_P8`, `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID`
 
-After publication, create all five in the `production` environment, set
-`APPLE_TEAM_ID` and `MACOS_CERTIFICATE_FINGERPRINT` variables, restrict deployment
-branches to `main`, and add required reviewers. Environment secrets take
-precedence over repository copies of the same name. After verifying a hosted
-release uses the environment and approval gate, delete repository-level copies;
-otherwise another main-branch workflow could bypass reviewer approval.
-Delete `APPLE_DISTRIBUTION_*` secrets if nothing else uses them; Developer ID
-releases do not need them. Repository settings and secrets remain maintainer-managed.
+Create all five in the `production` environment, set `APPLE_TEAM_ID` and
+`MACOS_CERTIFICATE_FINGERPRINT` variables, restrict deployment branches to
+`main`, and add required reviewers. Environment secrets take precedence over
+repository copies of the same name. After verifying a hosted release uses the
+environment and approval gate, delete repository-level copies; otherwise another
+main-branch workflow could bypass reviewer approval. Repository settings and
+secrets remain maintainer-managed.
 
 ### Before making the repository public
 
@@ -118,12 +137,9 @@ releases do not need them. Repository settings and secrets remain maintainer-man
 - [ ] Go public, then enable approval for all external contributors' workflow runs.
 - [ ] Configure production secrets, required reviewers and the `main` branch policy.
 - [ ] Merge this migration only after publication.
-- [ ] Run `Hosted release toolchain smoke` from `main`, then watch the first new
-  version's hosted release and independently verify downloaded assets.
+- [ ] Run `Hosted release toolchain smoke` from `main`, then watch the first
+  semantic-release run and independently verify downloaded assets.
 - [ ] Validate the Xcode path, Metal download, notarization from hosted IPs,
   build/runtime on the 3-core M1, and universal build within 14 GB disk.
-- [ ] After that release succeeds, retire the previous self-hosted release
-  runners and their host services,
-  coordinating with any other repositories. Keep them until then as a rollback
-  path; no workflow here references them. Remove redundant signing secrets after
-  checking other users.
+- [ ] Ensure the first automated release keeps the previous version's assets
+  untouched while using a new tag and release.

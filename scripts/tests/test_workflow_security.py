@@ -205,8 +205,8 @@ def workflow_security_errors(source):
 
 
 class WorkflowSecurityTests(unittest.TestCase):
-    def test_production_release_concurrency_is_job_scoped(self):
-        source = (ROOT / '.github/workflows/production-release.yml').read_text()
+    def test_semantic_release_concurrency_is_job_scoped(self):
+        source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
         top = mapping_fields(workflow_lines(source), 0)
         self.assertNotIn('concurrency', top)
         jobs_body = top['jobs'][1]
@@ -214,11 +214,11 @@ class WorkflowSecurityTests(unittest.TestCase):
         fields = mapping_fields(release_body, release_body[0][0])
         concurrency_body = fields['concurrency'][1]
         concurrency = mapping_fields(concurrency_body, concurrency_body[0][0])
-        self.assertEqual(field_text(concurrency['group']), 'production-release')
+        self.assertEqual(field_text(concurrency['group']), 'semantic-release')
         self.assertEqual(field_text(concurrency['cancel-in-progress']), 'false')
 
-    def test_production_hosted_contract(self):
-        source = (ROOT / '.github/workflows/production-release.yml').read_text()
+    def test_semantic_release_hosted_contract(self):
+        source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
         top = mapping_fields(workflow_lines(source), 0)
         jobs_body = top['jobs'][1]
         body = mapping_fields(jobs_body, jobs_body[0][0])['release'][1]
@@ -240,7 +240,6 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(field_text(cleanup[0]['if']), 'always()')
         for forbidden in ('/Users/', 'release-runner', 'Library/Caches/MacCIReleaseSecrets', 'mac-mini', 'letsopen-org'):
             self.assertNotIn(forbidden, source)
-        self.assertLess(source.index('scripts/local_release_validation.py check'), source.index('secrets.MACOS_CERTIFICATE'))
         self.assertIn('DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer', source)
         checkout = next(step for step in steps if 'uses' in step)
         inputs = checkout['with'][1]
@@ -249,7 +248,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(field_text(inputs['ref']), '${{ github.event.workflow_run.head_sha }}')
 
     def test_always_cleanup_detaches_and_deletes_even_after_failure(self):
-        source = (ROOT / '.github/workflows/production-release.yml').read_text()
+        source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
         # Exercise the actual independent workflow script without a real keychain.
         cleanup = textwrap.dedent(source.split('        shell: python3 {0}\n        run: |\n', 1)[1])
         for fail_detach, missing in ((False, False), (True, False), (False, True)):
@@ -293,7 +292,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertTrue(workflow_security_errors(source.replace(term, 'true')))
 
     def test_always_cleanup_skips_empty_search_list_updates(self):
-        source = (ROOT / '.github/workflows/production-release.yml').read_text()
+        source = (ROOT / '.github/workflows/semantic-release.yml').read_text()
         cleanup = textwrap.dedent(source.split('        shell: python3 {0}\n        run: |\n', 1)[1])
         for only_temporary in (False, True):
             with self.subTest(only_temporary=only_temporary), tempfile.TemporaryDirectory() as directory:

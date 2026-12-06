@@ -1,4 +1,4 @@
-name: Production release
+name: Semantic release
 on:
   workflow_run:
     workflows: [Release source checks]
@@ -13,12 +13,12 @@ jobs:
       github.repository == 'letsopen-ai/tinystats' &&
       github.event.repository.private == false &&
       github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.conclusion == 'success'
     concurrency:
-      group: production-release
+      group: semantic-release
       cancel-in-progress: false
     runs-on: xcode-27
     environment: production
@@ -35,30 +35,26 @@ jobs:
       - name: Check out the exact successful main commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: release-source/${{ github.run_id }}-${{ github.run_attempt }}
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Check release eligibility
-        id: eligibility
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: release-source/${{ github.run_id }}-${{ github.run_attempt }}
-        run: python3 scripts/runner_release_eligibility.py
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
       - name: Verify Xcode 27.1 and select the Metal toolchain
-        if: steps.eligibility.outputs.release == 'true'
         timeout-minutes: 20
-        working-directory: release-source/${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 scripts/hosted_release_toolchain.py
-      - name: Check committed local validation before accessing signing credentials
-        if: steps.eligibility.outputs.release == 'true'
-        working-directory: release-source/${{ github.run_id }}-${{ github.run_attempt }}
-        run: python3 scripts/local_release_validation.py check
-      - name: Sign, notarize and publish verified artifacts
-        if: steps.eligibility.outputs.release == 'true'
-        working-directory: release-source/${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Run native tests
+        timeout-minutes: 30
+        run: swift test --build-system native
+      - name: Compute version, build, sign, notarize and publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_CERTIFICATE_FINGERPRINT: ${{ vars.MACOS_CERTIFICATE_FINGERPRINT }}
           # Resolved from the production environment, falling back to repository secrets of the same name.
@@ -67,7 +63,7 @@ jobs:
           APPLE_NOTARY_API_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: python3 scripts/runner_release_exec.py
+        run: python3 scripts/runner_semantic_release.py
       - name: Clean up signing material
         if: always()
         shell: python3 {0}
