@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rebuild and publish an existing semantic-release tag after a failed publish.
 
-This is an explicit, manually dispatched recovery path. It never replaces an
-already published release and only operates when the tag equals current main.
+This is an explicit, manually dispatched recovery path. It only operates on the
+newest semantic-release tag, rebuilt from the tag commit, and never replaces an
+already published release.
 """
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 
 import release_build
+import release_notes
 from runner_process import command
 from runner_release_session import signing_session
 
@@ -26,7 +28,18 @@ def git(*args):
 
 def fetch_main():
     command(['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-             'fetch', 'origin', 'main'], cwd=ROOT, timeout=120)
+             'fetch', 'origin', 'main', '--tags'], cwd=ROOT, timeout=120)
+
+
+def checked_source_checks(commit):
+    runs = json.loads(command([
+        'gh', 'api', '--paginate', '--slurp',
+        'repos/' + REPO + '/actions/runs?head_sha=' + commit + '&event=push',
+    ], cwd=ROOT, timeout=120).stdout)
+    return any(
+        run.get('name') == 'Release source checks' and run.get('conclusion') == 'success'
+        for page in runs for run in page.get('workflow_runs', [])
+    )
 
 
 def validate(environment):
@@ -35,18 +48,27 @@ def validate(environment):
     if environment.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
         raise ValueError('Repair must be manually dispatched')
     if environment.get('GITHUB_REF') != 'refs/heads/main':
-        raise ValueError('Repair must run for main')
+        raise ValueError('Repair must be dispatched from main')
     event = json.loads(Path(environment['GITHUB_EVENT_PATH']).read_text())
     match = TAG.fullmatch((event.get('inputs') or {}).get('tag', ''))
     if not match:
         raise ValueError('Provide an existing vX.Y.Z tag')
     version, tag = match.group(1), 'v' + match.group(1)
+
     fetch_main()
     source = git('rev-parse', 'HEAD')
-    if git('rev-parse', 'origin/main') != source:
-        raise ValueError('Repair checkout is not current main')
     if git('rev-parse', tag + '^{commit}') != source:
-        raise ValueError('The tag is not on current main')
+        raise ValueError('The checked-out tag does not match the requested tag')
+    command(['git', 'merge-base', '--is-ancestor', source, 'origin/main'],
+            cwd=ROOT, timeout=60)
+    tags = [candidate for candidate in git('tag', '--list', 'v*', '--sort=-v:refname').splitlines()
+            if TAG.fullmatch(candidate)]
+    if not tags or tags[0] != tag:
+        raise ValueError('Only the newest release tag can be repaired')
+
+    if not checked_source_checks(source):
+        raise ValueError('The release commit has no successful source checks')
+
     canonical_version, build = release_build.version_metadata(ROOT)
     if canonical_version != version:
         raise ValueError('VERSION and the tag disagree')
@@ -56,31 +78,19 @@ def validate(environment):
     return version, build, tag, existing
 
 
-def release_notes(version, tag, existing):
-    if existing is not None:
-        try:
-            body = command(
-                ['gh', 'release', 'view', tag, '--repo', REPO, '--json', 'body', '--jq', '.body'],
-                cwd=ROOT, timeout=60).stdout.strip()
-        except subprocess.SubprocessError:
-            body = ''
-        if body:
-            return body + '\n'
-    return '## TinyStats ' + version + '\n\nRecovered release for `' + tag + '`.\n'
-
-
 def run(environment):
     version, build, tag, existing = validate(environment)
     output = ROOT / 'build'
     output.mkdir(exist_ok=True)
     notes = output / 'release-notes.md'
-    notes.write_text(release_notes(version, tag, existing))
+    release_notes.write(version, notes)
     with signing_session(environment) as child:
         command(
             ['python3', 'scripts/semantic_release_build.py', version, build],
             cwd=ROOT, timeout=7200, capture=False, env=child)
         command(
-            ['python3', 'scripts/semantic_release_publish.py', version, tag, notes],
+            ['python3', 'scripts/semantic_release_publish.py', '--allow-ancestor',
+             version, tag, notes],
             cwd=ROOT, timeout=900, capture=False, env=child)
 
 

@@ -44,16 +44,9 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install release tooling
-        run: npm ci --ignore-scripts
-      - name: Check whether a release is needed
+      - name: Check for a prepared release
         id: plan
-        run: node scripts/semantic_release_plan.mjs
+        run: python3 scripts/release_plan.py
       - name: Verify Xcode 27.1 and select the Metal toolchain
         if: steps.plan.outputs.release == 'true'
         timeout-minutes: 20
@@ -62,7 +55,7 @@ jobs:
         if: steps.plan.outputs.release == 'true'
         timeout-minutes: 30
         run: swift test --build-system native
-      - name: Compute version, build, sign, notarize and publish
+      - name: Build, tag, notarize and publish
         if: steps.plan.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,7 +68,7 @@ jobs:
           APPLE_NOTARY_API_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: python3 scripts/runner_semantic_release.py
+        run: python3 scripts/runner_release.py
       - name: Clean up signing material
         if: always()
         shell: python3 {0}
@@ -105,7 +98,7 @@ jobs:
                   shutil.rmtree(root)
   repair:
     # Explicit recovery when a tag exists but publication failed. The tag must
-    # equal current main; an already published release is never replaced.
+    # be the newest release on current main; a published release is never replaced.
     if: >-
       github.repository == 'letsopen-ai/tinystats' &&
       github.event.repository.private == false &&
@@ -126,15 +119,18 @@ jobs:
       run:
         shell: bash --noprofile --norc -eo pipefail {0}
     steps:
-      - name: Check out current main
+      - name: Check out the existing tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ github.event.inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify Xcode 27.1 and select the Metal toolchain
         timeout-minutes: 20
         run: python3 scripts/hosted_release_toolchain.py
+      - name: Run native tests at the tag
+        timeout-minutes: 30
+        run: swift test --build-system native
       - name: Rebuild and publish the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,7 +142,7 @@ jobs:
           APPLE_NOTARY_API_KEY_P8: ${{ secrets.APPLE_NOTARY_API_KEY_P8 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: python3 scripts/runner_semantic_release_repair.py
+        run: python3 scripts/runner_release_repair.py
       - name: Clean up signing material
         if: always()
         shell: python3 {0}

@@ -20,11 +20,24 @@ def git(*args, capture=True):
 
 def fetch_main():
     git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-        'fetch', 'origin', 'main', capture=True)
+        'fetch', 'origin', 'main', '--tags', capture=True)
+
+
+def check_main(source, allow_ancestor):
+    fetch_main()
+    if allow_ancestor:
+        subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', source, 'origin/main'],
+            cwd=ROOT, text=True, check=True)
+        return
+    if git('rev-parse', 'origin/main', capture=True).strip() != source:
+        raise RuntimeError('Main moved after the release commit; reconcile before publishing')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--allow-ancestor', action='store_true',
+                        help='publish a tag that is an ancestor of current main')
     parser.add_argument('version')
     parser.add_argument('tag')
     parser.add_argument('notes')
@@ -34,9 +47,7 @@ def main():
         if tag != 'v' + version:
             raise RuntimeError('Release tag does not match the release version')
         source = git('rev-parse', 'HEAD', capture=True).strip()
-        fetch_main()
-        if git('rev-parse', 'origin/main', capture=True).strip() != source:
-            raise RuntimeError('Main moved after the release commit; reconcile before publishing')
+        check_main(source, args.allow_ancestor)
         release_build.verify_release_tag(version, source)
 
         existing = release_build.release_for_tag(tag)
@@ -81,9 +92,7 @@ def main():
             if (downloaded / artifact.name).read_bytes() != artifact.read_bytes():
                 raise RuntimeError('Uploaded release bytes did not match verified artifacts')
 
-        fetch_main()
-        if git('rev-parse', 'origin/main', capture=True).strip() != source:
-            raise RuntimeError('Main changed before publication; draft retained for reconciliation')
+        check_main(source, args.allow_ancestor)
         release_build.verify_release_tag(version, source)
         release_build.run(
             ['gh', 'release', 'edit', tag, '--repo', REPO, '--draft=false', '--latest'],

@@ -54,69 +54,68 @@ complete the other hardware, older-OS, Intel runtime or UX checks above.
 Branch pushes and PRs, including fork PRs once the repository is public and the
 run is approved, run `Release source checks` on `ubuntu-latest` for workflow
 policy. A PR also runs `Commit messages` to require Conventional Commit subjects.
-A successful main-push `workflow_run` from `letsopen-ai/tinystats` may start
-`Semantic release` on the GitHub-hosted arm64 `xcode-27` image with Xcode 27.1
-build 27A9275 pinned. Both macOS workflows require a public repository and skip
-while private. Merge the migration only after publication. The release job uses
-the `production` environment, job-level concurrency and a 180-minute timeout.
-It checks out the exact triggering source, verifies current main, installs pinned
-Node tooling, checks the toolchain and runs `swift test` before loading signing
-credentials. See [Release CI](RELEASE_CI.md) for the hosted path and security
-details.
+On a main push, `Prepare release` uses semantic-release to calculate the next
+version and notes from Conventional Commits. It updates `VERSION`,
+`Resources/Info.plist` and `CHANGELOG.md`, pushes a bot branch, opens a
+`chore(release): <version>` PR, and dispatches source checks on that branch
+because bot-created PRs do not start workflows.
+
+Review and merge that release PR. Its merge commit then runs `Semantic release`
+on the GitHub-hosted arm64 `xcode-27` image with Xcode 27.1 build 27A9275
+pinned. Both macOS workflows require a public repository and skip while private.
+The release job uses the `production` environment, job-level concurrency and a
+180-minute timeout. It checks that `VERSION` is ahead of the latest tag and that
+the prepared changelog covers every releasable commit, then runs `swift test`
+before loading signing credentials. See [Release CI](RELEASE_CI.md) for the full
+flow and security details.
 
 The exact Xcode build check (27A9275) stops the release if GitHub ships a different 27.1 build; run `Hosted release toolchain smoke` first.
 
-semantic-release computes the next version from the Conventional Commits added
-since the last tag: `fix:`, `perf:` and `revert:` are patches, `feat:` is a minor
-and a breaking change is a major. `refactor:`, `docs:`, `chore:`, `ci:`, `test:`
-and `build:` do not release on their own. Do not hand-edit `VERSION` or
-`Resources/Info.plist` for a release; the prepare plugin advances both and
-increments the plist build number, commits them as `chore(release): <version>`,
-and tags that exact commit. A merge with no releasable commits is a successful
-no-op after a fast dry-run plan.
+`fix:`, `perf:` and `revert:` produce patches, `feat:` produces a minor release,
+and a breaking change produces a major. `refactor:`, `docs:`, `chore:`, `ci:`,
+`test:` and `build:` do not release on their own. Do not hand-edit `VERSION` or
+`Resources/Info.plist`; the preparation step advances both. The release job tags
+the exact prepared merge commit and never pushes to `main`, so the repository's
+PR and `source-checks` rules remain in force.
 
-Run `scripts/verify-local.sh` on the final native inputs before merging. It is
-strongly recommended and remains the complete local gate, but it is no longer a
-receipt-based release gate. The hosted release job runs the native Swift tests
-before signing; fork PRs never receive signing credentials.
+If another feature lands while a release PR is open, close it and run **Prepare
+release** manually from `main`. The release job refuses to publish a prepared
+changelog that omits a releasable commit.
+
+Run `scripts/verify-local.sh` on the final native inputs before merging. It
+remains the complete local gate; the hosted release job also runs the native
+Swift tests before signing. Fork PRs never receive signing credentials.
 
 After publication, create the five signing secrets in the `production`
-environment with their existing names, add required reviewers, restrict
-deployments to `main`, and confirm the `main` ruleset lets the GitHub Actions app
-push the release commit (or add an explicit bypass). Verify a hosted release uses the environment and approval
-gate before deleting repository-level secret copies. See
-[Release CI](RELEASE_CI.md#production-secrets-and-approval) for names and the ordered
+environment with their existing names, add required reviewers, and restrict
+deployments to `main`. See [Release CI](RELEASE_CI.md) for names and the ordered
 publication checklist.
 
 The job exclusively creates `$RUNNER_TEMP/tinystats-signing` with mode 0700,
 imports the Developer ID identity into a temporary keychain with a random
 password, checks its fingerprint and certificate subject OU, creates a temporary
-notarization profile from the App Store Connect API key, and runs
-`scripts/runner_semantic_release.py`. Python finally blocks and an always-run
-workflow step remove the keychain and credential files. The build is universal,
-requires Accepted Apple notarization, staples and validates the ticket, and
-verifies Gatekeeper, signature, team, version and architectures. The ZIP, SHA-256
-sums and public manifest are uploaded to a draft GitHub Release and downloaded for
-byte comparison before publication. No privileged traffic service is bundled.
+notarization profile from the App Store Connect API key, and removes the
+temporary key files. It builds universal Release output, requires Accepted Apple
+notarization, staples and validates the ticket, and verifies Gatekeeper,
+signature, team, version and architectures. The ZIP, SHA-256 sums and public
+manifest are uploaded to a draft GitHub Release and downloaded for byte
+comparison before publication. No privileged traffic service is bundled.
 A successful workflow or configuration alone does not qualify the migration:
 verify a new signed release and independently download its assets. Hosted-only
 checks remain open: Xcode 27.1 path, Metal download, notarization from hosted IPs,
 3-core M1 runtime and a universal build within 14 GB disk.
 
-The release commit is pushed only after the signed build succeeds, so a build or
-notarization failure leaves `main` untouched. A failure after the tag or draft is
-created leaves them in place. Dispatch **Semantic release → Run workflow** with
-that tag: the repair job requires the tag to equal current `main`, rebuilds and
-signs, reuses the draft body, and replaces only the unpublished draft. It never
-replaces assets on a published release. Tag collisions, incomplete drafts, notarization
-rejection, stale main or a cancelled release fail closed. Job-scoped private
-credentials are removed on normal completion or cancellation. Maintainers should
-inspect failed attempts and reconcile any remaining private material before
-retrying.
+The release commit is tagged only after the signed build succeeds. A failure
+after the tag or draft is created leaves them in place. Dispatch **Semantic
+release → Run workflow** with that tag; the repair job rebuilds the tag tree,
+requires its source checks, and replaces only the unpublished draft. It never
+replaces assets on a published release. Tag collisions, incomplete drafts,
+notarization rejection, stale `main` or a cancelled release fail closed.
+Job-scoped private credentials are removed on normal completion or cancellation.
 
-Actions → Semantic release reports the result. A skipped version is not a new
-release. The physical-device, minimum-OS/Intel runtime and UX checks above
-remain separate from this automation.
+Actions → Prepare release and Actions → Semantic release report the result. A
+skipped version is not a new release. The physical-device, minimum-OS/Intel
+runtime and UX checks above remain separate from this automation.
 
 ## Welcome redesign candidate — 0.37.0 (72)
 

@@ -1,0 +1,63 @@
+name: Prepare release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'letsopen-ai/tinystats' &&
+      github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Check out main with complete history and tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
+      - name: Calculate and prepare release metadata
+        id: plan
+        run: node scripts/semantic_release_prepare.mjs
+      - name: Open the release pull request
+        if: steps.plan.outputs.release == 'true'
+        env:
+          # A PAT is required when the organization blocks the Actions app from
+          # creating pull requests. It also makes the branch push trigger checks.
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          if [ "$(gh pr list --state open --search "chore(release): in:title" --json number --jq 'length')" != "0" ]; then
+            echo "A release pull request is already open; close it before preparing a refresh."
+            exit 0
+          fi
+          BRANCH="release/v$VERSION-$GITHUB_RUN_ID"
+          git switch -c "$BRANCH"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add VERSION Resources/Info.plist CHANGELOG.md
+          git commit -m "chore(release): $VERSION"
+          git -c credential.helper='!gh auth git-credential' push origin "$BRANCH"
+          {
+            cat build/release-notes.md
+            printf '\n---\n\nMerging this PR tags and publishes the signed release. Review the generated version and changelog; this PR does not sign or publish anything by itself.\n'
+          } > "$RUNNER_TEMP/release-body.md"
+          gh pr create --base main --head "$BRANCH" \
+            --title "chore(release): $VERSION" \
+            --body-file "$RUNNER_TEMP/release-body.md"
+          # Bot-created pull requests do not start workflows. Dispatch the
+          # required source checks explicitly on the release branch.
+          gh workflow run mac-ci-smoke.yml --ref "$BRANCH"

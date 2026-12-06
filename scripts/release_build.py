@@ -32,15 +32,16 @@ def api(path):
     return json.loads(run(['gh', 'api', 'repos/' + REPO + '/' + path], True).stdout)
 
 
+def releases():
+    """All releases, including drafts, across every API page."""
+    pages = json.loads(
+        run(['gh', 'api', '--paginate', '--slurp', 'repos/' + REPO + '/releases'], True).stdout)
+    return [release for page in pages for release in page]
+
+
 def release_for_tag(tag):
-    """Return the release for a tag, or None when GitHub has no such release."""
-    try:
-        return api('releases/tags/' + tag)
-    except subprocess.CalledProcessError as error:
-        detail = (error.stderr or '') + (error.stdout or '')
-        if 'HTTP 404' in detail or 'Not Found' in detail:
-            return None
-        raise
+    """Return the release (draft or published) for a tag, or None."""
+    return next((release for release in releases() if release['tag_name'] == tag), None)
 
 
 def version_metadata(root=ROOT):

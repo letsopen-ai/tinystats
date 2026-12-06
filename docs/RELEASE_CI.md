@@ -1,139 +1,136 @@
-# Release CI and semantic-release
+# Release CI: prepared release PRs and signed publication
 
-TinyStats uses [semantic-release](https://semantic-release.gitbook.io/) to own
-version calculation, the release commit, the Git tag and the GitHub Release.
-Conventional Commit subjects on `main` decide the next version; no one edits
-`VERSION` or `Info.plist` for a release.
+TinyStats uses a two-stage release, modelled on Teleframe: semantic-release
+computes the next version and notes from Conventional Commits, a reviewed PR
+updates the version files, and only after that PR merges does the protected
+release job sign, tag and publish the exact source.
 
-## Checks on every change
-
-`Release source checks` (`mac-ci-smoke.yml`) runs on GitHub-hosted Ubuntu for
-pushes and pull requests. It validates the workflow security policy and records
-that native tests are not run there. `Commit messages` (`commit-messages.yml`)
-rejects pull-request commits whose subjects do not follow Conventional Commits.
-Neither check receives signing credentials.
-
-Run the full `scripts/verify-local.sh` gate on the maintainer Mac before merging
-source, test, resource, packaging or validation changes. It is strongly
-recommended, but it is no longer a release gate: semantic-release does not read a
-local receipt. The hosted release job runs `swift test --build-system native`
-before it computes or signs anything.
+This keeps the repository's `main` ruleset intact. `main` requires a pull
+request and the `source-checks` status; the release bot never pushes directly to
+`main`.
 
 ## Version rules
 
-semantic-release analyzes the commits added since the latest `vX.Y.Z` tag:
+semantic-release analyzes commits since the latest `vX.Y.Z` tag:
 
 - `fix:`, `perf:` and `revert:` → patch; `feat:` → minor;
   `BREAKING CHANGE:` or `feat!:`/`fix!:` → major.
 - `refactor:`, `docs:`, `test:`, `build:`, `ci:` and `chore:` do not release on
   their own. Mark a breaking change explicitly in the commit footer.
-- A merge with no releasable commits is a successful no-op. The release job
-  runs a dry-run plan before the Xcode toolchain and exits after it when no
-  release is needed.
 
-The release job advances the marketing version and increments the plist build
-number, commits both with `chore(release): <version>`, and tags that release
-commit. A tag therefore points at the exact tree that was built; this is why the
-repository uses a small local semantic-release plugin instead of
-`@semantic-release/git`, which tags the commit before the version bump.
+A merge with no releasable commits is a successful no-op.
 
-## Hosted production flow
+## Prepare a release
+
+`Prepare release` (`release-prepare.yml`) runs on every main push (and manually).
+It has no signing secrets and cannot publish anything:
+
+1. `semantic-release` runs in dry-run mode to calculate the next version and
+   release notes.
+2. If `VERSION` is already ahead of the latest tag, a prepared release is
+   pending; it exits. Otherwise it runs `scripts/semantic_release_bump.py` and
+   prepends the generated notes to `CHANGELOG.md`.
+3. If any release PR is already open, it exits. Otherwise it commits
+   `VERSION`, `Resources/Info.plist` and `CHANGELOG.md` to
+   `release/v<version>-<run-id>`, pushes that branch with the job token, opens a
+   `chore(release): <version>` PR, and dispatches `Release source checks` on the
+   branch. Bot-created PRs do not start workflows, so the explicit dispatch is
+   required for the ruleset's `source-checks` context.
+
+Review the generated version, changelog and the branch's source checks, then
+merge. The PR is metadata only; it does not sign or publish. The organization
+currently blocks the GitHub Actions app from creating pull requests. Add a
+fine-grained `RELEASE_TOKEN` secret with contents and pull-request write access
+to let the workflow open the PR (and let its branch push trigger checks), or run
+the preparation commands locally and open the same branch/PR by hand:
+
+```sh
+git fetch origin main --tags
+npm ci --ignore-scripts
+GITHUB_OUTPUT=/tmp/tinystats-release.out node scripts/semantic_release_prepare.mjs
+git switch -c release/v<version>
+git add VERSION Resources/Info.plist CHANGELOG.md
+git commit -m 'chore(release): <version>'
+git push origin release/v<version>
+gh pr create --base main --title 'chore(release): <version>' --body-file build/release-notes.md
+```
+
+The workflow uses `RELEASE_TOKEN` when present and falls back to `github.token`.
+
+If another feature or fix lands while the release PR is open, close the stale
+PR and run **Prepare release** manually from `main`. Preparation must include
+every releasable commit; the release job rejects a prepared changelog that does
+not mention each releasable commit hash.
+
+## Publish the prepared release
 
 A successful main-push `workflow_run` from `letsopen-ai/tinystats` starts
 `Semantic release` in the `production` environment. Its job-level concurrency
-serializes releases without cancellation. The job checks out the exact successful
-SHA with full history and no persisted credentials, installs pinned Node tooling,
-verifies Xcode 27.1, runs the native tests, and then starts
-`scripts/runner_semantic_release.py`.
+serializes releases without cancellation. The job checks out the exact
+successful SHA with full history and no persisted credentials.
 
-The preflight plan step exits early when a merge has no releasable commits.
-GitHub environments are job-scoped, so with required reviewers a no-release push
-still waits for approval; the plan avoids the macOS toolchain, native tests and
-signing work, not the approval prompt.
+`scripts/release_plan.py` first checks that `VERSION` is greater than the latest
+tag, that `v<version>` does not already exist, and that every releasable commit
+since the latest tag is represented in the prepared changelog. A failed plan
+skips the macOS toolchain, tests and signing; because GitHub environments are
+job-scoped, required reviewers may still be prompted for a no-op main push.
 
-The runner is the standard arm64 `xcode-27` image. `DEVELOPER_DIR` pins
-`/Applications/Xcode_27.1.app/Contents/Developer`; the toolchain step requires
-Xcode 27.1 build 27A9275 and selects the Metal toolchain before signing secrets
-are materialized. The job has a 180-minute timeout, a 20-minute toolchain limit,
-a 30-minute native-test limit and a 9,000-second semantic-release subprocess
-limit. The temporary keychain unlock timeout is 10,800 seconds. Larger runners
-are not allowed.
+The runner is the standard arm64 `xcode-27` image with Xcode 27.1 build
+27A9275 pinned. The toolchain step selects the Metal toolchain before signing
+credentials are materialized. The job has a 180-minute timeout, a 20-minute
+toolchain limit and a 30-minute native-test limit. Larger runners are not
+allowed.
 
-The entry point requires non-root GitHub-hosted Actions execution and an owned,
-real `$RUNNER_TEMP`. It restricts that directory to mode 0700 and exclusively
-creates `$RUNNER_TEMP/tinystats-signing` (0700), refusing any existing path. Raw
-signing secrets are removed from child process environments before
-semantic-release runs. The Developer ID `.p12` and App Store Connect
-`AuthKey.p8` are mode 0600. A temporary `release-signing.keychain-db` uses a
-fresh random password. The job imports the certificate, sets the partition list,
-adds the keychain to the user search list, and verifies the identity SHA-1 and
-certificate subject OU against `MACOS_CERTIFICATE_FINGERPRINT` and
-`APPLE_TEAM_ID` before signing.
+`scripts/runner_release.py` rechecks the triggering commit and current `main`,
+loads the prepared version/build, and materializes signing credentials:
 
-`notarytool store-credentials` creates `tinystats-ci` in that temporary keychain
-from the App Store Connect API key, key ID and issuer ID. There is no dependency
-on a saved profile or login keychain. Python context-manager `finally` blocks
-detach/delete the keychain and remove both credential files and staging. An
-independent `Clean up signing material` step with `if: always()` repeats cleanup
-using the same deterministic path; the ephemeral VM is discarded after the job.
+- `$RUNNER_TEMP/tinystats-signing` (0700) is exclusively created and never
+  reused. The `.p12` and `AuthKey.p8` are mode 0600, imported into a temporary
+  keychain with a fresh random password, and deleted after the keychain profile
+  is stored. Python `finally` blocks and an always-run workflow step remove the
+  keychain and staging.
+- The Developer ID identity SHA-1 and certificate subject OU are checked against
+  `MACOS_CERTIFICATE_FINGERPRINT` and `APPLE_TEAM_ID` before signing.
+- The app is built universal, Developer ID signed, notarized, stapled and
+  verified for Gatekeeper, signature, team, version and both architectures.
+  The uploaded ZIP is extracted and checked again with the same rules.
+- Only after the signed build succeeds does the runner create and push
+  `v<version>` on the exact prepared source commit, then create a draft GitHub
+  Release with `TinyStats-<version>-macOS-universal.zip`, `release.json` and
+  `SHA256SUMS.txt`. It downloads the assets again, compares bytes, rechecks the
+  tag and `main`, and publishes with `--latest`.
 
-### What the release plugin does
+A build or notarization failure happens before the tag and leaves `main`
+unchanged. A failure after the tag or draft leaves them in place. Do not re-run
+the failed workflow; dispatch **Semantic release → Run workflow** with that
+`vX.Y.Z` tag. The repair job checks the tag is the newest release on current
+`main`, verifies the tag commit's source checks, rebuilds and signs the tag
+tree, and replaces only the unpublished draft. It never replaces assets on a
+published release.
 
-1. `@semantic-release/commit-analyzer`, `release-notes-generator` and `changelog`
-   compute the version and update `CHANGELOG.md`.
-2. The local prepare plugin runs `scripts/semantic_release_bump.py`, commits
-   `VERSION`, `Resources/Info.plist` and `CHANGELOG.md`, and builds from that
-   release commit.
-3. `scripts/semantic_release_build.py` builds the universal Release app,
-   requires Accepted Apple notarization, staples and validates the ticket, and
-   verifies Gatekeeper, signature, team, version and both architectures. It writes
-   `TinyStats-<version>-macOS-universal.zip`, `release.json` and
-   `SHA256SUMS.txt` under ignored `build/`.
-4. Only after the signed build succeeds does the plugin push the release commit
-   to `main`. semantic-release then creates and pushes `v<version>` on that
-   commit.
-5. The publish plugin creates a draft GitHub Release, uploads the three assets,
-   downloads them again for byte comparison, rechecks that `main` and the tag still
-   point at the release commit, and publishes with `--latest`.
+## Pull request checks
 
-A build or notarization failure happens before the push, so `main` is untouched
-and a workflow retry starts from the triggering commit. A failure after the tag
-or draft is created leaves the tag and draft in place. Do not re-run the failed
-workflow: its checkout is the old trigger commit and current `main` is the
-release commit. Instead, dispatch **Semantic release → Run workflow** with the
-existing `vX.Y.Z` tag. The repair job checks that the tag is exactly current
-`main`, rebuilds and signs that tree, reuses the draft release body, and replaces
-the unpublished draft with verified bytes. It refuses to touch an already
-published release. Delete nothing by hand unless the repair job reports that the
-tag is not on `main` or the release is already published.
+`Release source checks` (`mac-ci-smoke.yml`) runs on Ubuntu for pushes and PRs,
+including the manually dispatched release-branch check. It validates the
+workflow security policy. `Commit messages` checks Conventional Commit subjects
+on normal PRs. Neither receives signing credentials.
 
-`VERSION` and `Resources/Info.plist` must agree with the release commit. Do not
-hand-edit them: the plugin advances them together and rejects a non-increasing
-version. Existing artifacts are never replaced. Tag collisions, incomplete
-drafts, notarization rejection, stale `main` or a cancelled release fail closed.
-Actions → Semantic release reports the result; a skipped version is not a new
-release.
+Run `scripts/verify-local.sh` on the maintainer Mac before merging source, test,
+resource, packaging or validation changes. It is the complete local gate. The
+release job also runs `swift test --build-system native` from the prepared
+source before signing.
 
 ## Public repository safety
 
 Both macOS workflows require `github.event.repository.private == false`, so
 merging before publication skips them without allocating paid macOS minutes.
-Standard hosted runners are free for public repositories. A private repository
-would bill for standard macOS minutes; the public-only guard prevents that cost.
-Larger runners remain paid even for public repositories.
+Standard hosted runners are free for public repositories. Larger runners remain
+paid; keep organization runner groups private-only so this public repository
+cannot reach persistent runners.
 
 After publication, require approval for all outside contributors' fork workflow
 runs, including first-time contributors. Approved fork runs use the PR's own
-workflow files, so review them carefully. Keep organization runner groups
-private-only so this public repository cannot reach persistent runners.
-
-The release plugin pushes the `chore(release)` commit to `main` with the job's
-`GITHUB_TOKEN`. Keep the `main` ruleset permissive enough for the GitHub Actions
-app to push that commit, or add an explicit ruleset bypass for it. A ruleset that
-requires pull requests or status checks for every actor will reject the release
-after the signed build. If the repository later needs a stricter ruleset, use a
-GitHub App installation token with a documented bypass instead of `github.token`;
-update the workflow and this page together.
+workflow files, so review them carefully.
 
 ### Production secrets and approval
 
@@ -150,18 +147,19 @@ environment and approval gate, delete repository-level copies; otherwise another
 main-branch workflow could bypass reviewer approval. Repository settings and
 secrets remain maintainer-managed.
 
-### Before making the repository public
+The `main` ruleset must continue to require a pull request and the
+`source-checks` status. Keep tag creation allowed for the release workflow; if a
+tag protection rule is added, allow the GitHub Actions app or provide an
+explicit, documented bypass.
 
-- [ ] Prepare the five production secrets and identity variables for migration;
-  GitHub Free exposes environment secrets/reviewers once this repository is public.
-- [ ] Keep org runner groups private-only; remove unused repository-scoped runner
-  registrations so fork workflows cannot reach them after publication.
-- [ ] Go public, then enable approval for all external contributors' workflow runs.
-- [ ] Configure production secrets, required reviewers and the `main` branch policy.
-- [ ] Merge this migration only after publication.
-- [ ] Run `Hosted release toolchain smoke` from `main`, then watch the first
-  semantic-release run and independently verify downloaded assets.
-- [ ] Validate the Xcode path, Metal download, notarization from hosted IPs,
-  build/runtime on the 3-core M1, and universal build within 14 GB disk.
-- [ ] Ensure the first automated release keeps the previous version's assets
-  untouched while using a new tag and release.
+### Before the first automated release
+
+- [ ] Keep the `main` ruleset's PR and `source-checks` requirements.
+- [ ] Prepare the five production secrets and identity variables.
+- [ ] Go public, then enable approval for external contributors' workflow runs.
+- [ ] Run `Hosted release toolchain smoke` from `main`.
+- [ ] Merge one feature/fix to trigger `Prepare release`, review and merge the
+  release PR, then watch the signed publication and independently verify the
+  downloaded assets.
+- [ ] Validate Xcode 27.1, Metal download, notarization from hosted IPs,
+  3-core M1 runtime and the universal build within 14 GB disk.

@@ -68,7 +68,7 @@ checklist and temporary signing credentials.
 1. Search existing issues and discuss large changes before implementing them. Small fixes and documentation improvements can go straight to a focused PR.
 2. Work on a feature branch and keep changes limited to one problem. Include tests and documentation where behavior changes. Use Conventional Commit subjects (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `build:`, `ci:`, `chore:`); semantic-release uses them to choose the next version. Mark breaking changes with `!` or a `BREAKING CHANGE:` footer.
 3. Complete the appropriate validation above, then use the [PR template](.github/pull_request_template.md) to explain the problem, result, evidence and remaining limits. Draft PRs are welcome when you need help reproducing a hardware issue or completing validation.
-4. Respond to review and update your branch. Maintainers review and merge into `main`; never force-push `main`. Merging a `feat:` or `fix:` starts the automatic signed release.
+4. Respond to review and update your branch. Maintainers review and merge into `main`; never force-push `main`. A merged `feat:` or `fix:` opens a separate `chore(release)` PR; merging that prepared release PR starts the signed release.
 
 
 ## Hardware diagnostics

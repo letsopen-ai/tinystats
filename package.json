@@ -9,7 +9,6 @@
     "url": "https://github.com/letsopen-ai/tinystats.git"
   },
   "devDependencies": {
-    "@semantic-release/changelog": "7.0.0",
     "@semantic-release/commit-analyzer": "13.0.1",
     "@semantic-release/release-notes-generator": "14.1.1",
     "semantic-release": "25.0.9"

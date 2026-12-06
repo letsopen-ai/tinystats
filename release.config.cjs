@@ -1,6 +1,5 @@
-// semantic-release owns TinyStats versioning, tags and GitHub releases.
-// The local plugin turns the computed next version into a reviewed release
-// commit, builds/signs the universal app, and publishes the verified assets.
+// semantic-release computes the next version and release notes for the reviewed
+// release PR. Signing, tagging and publication happen only after that PR merges.
 module.exports = {
   branches: ["main"],
   repositoryUrl: "https://github.com/letsopen-ai/tinystats.git",
@@ -8,7 +7,5 @@ module.exports = {
   plugins: [
     "@semantic-release/commit-analyzer",
     "@semantic-release/release-notes-generator",
-    ["@semantic-release/changelog", { "changelogTitle": "# Changelog" }],
-    "./scripts/semantic-release-plugin.cjs",
   ],
 };

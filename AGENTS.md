@@ -3,7 +3,7 @@
 These guidelines apply to everyone changing TinyStats, whether you work by hand or with coding tools. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 - Work on feature branches and open pull requests targeting `main`. Do not commit directly to `main`; never force-push `main` or shared branches.
-- Use Conventional Commit subjects. semantic-release computes the next version from `feat:`/`fix:`/breaking commits after merge; `docs:`, `chore:` and `ci:` do not release on their own. Do not hand-edit `VERSION` or `Resources/Info.plist` for a release.
+- Use Conventional Commit subjects. A merged `feat:`/`fix:`/breaking change makes the `Prepare release` workflow open a reviewed `chore(release)` PR; merging that PR publishes the signed release. `docs:`, `chore:` and `ci:` do not release on their own. Do not hand-edit `VERSION` or `Resources/Info.plist` for a release.
 - Track release readiness in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) and open work in [docs/ROADMAP.md](docs/ROADMAP.md). Repository settings are maintainer-managed.
 - Module identity graphics may use the named, appearance-aware sRGB constants centralized in `SystemStyle.modulePalettes` (the dopamine accents experiment); this is the sole exception to semantic/system colours. Keep text neutral, states semantic, and glass/solid accessibility treatments intact. See [Design](docs/DESIGN.md#dopamine-accents-experiment).
 - Swift 6, macOS 14+ deployment target, AppKit. Building requires a macOS SDK that declares the macOS 26 Liquid Glass types (Xcode 26 or newer is what we build with). No third-party runtime dependencies without a measured reason.
