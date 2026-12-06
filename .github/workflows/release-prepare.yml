@@ -35,6 +35,11 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Calculate and prepare release metadata
         id: plan
+        env:
+          # semantic-release dry-run verifies push permission even though it
+          # never writes. Give it the job-scoped token for that check.
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/semantic_release_prepare.mjs
       - name: Open or refresh the release pull request
         if: steps.plan.outputs.release == 'true'
