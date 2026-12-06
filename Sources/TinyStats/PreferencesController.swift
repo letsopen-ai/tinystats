@@ -100,6 +100,8 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     return [.adapter: adapter, .battery: example]
   }
   private var history: [HistoryPoint] = []
+  /// Live band evaluation for the static Rotate preview.
+  private var previewBands = RotateBandEngine()
   private var sizeMenus: [Module: NSPopUpButton] = [:]
   private lazy var previewScroll = NSScrollView()
   private var styleMenus: [Module: MenuBarStylePicker] = [:]
@@ -115,7 +117,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   // The 80pt control stack plus the form row’s two 6pt insets.
   static let menuBarLayoutSectionHeightBudget: CGFloat = 92
   private let weightSelector = MenuBarWeightControl.control()
-  private let layoutSelector = MenuBarLayoutIcons.control()
+  private let layoutSelector = MenuBarLayoutIcons.control(includeRotate: true)
   private let styleOptions = NSStackView()
   private lazy var styleDisclosure = NSButton(
     title: "Customize styles…", target: self, action: #selector(toggleStyleOptions))
@@ -324,7 +326,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     layoutSelector.target = self
     layoutSelector.action = #selector(layoutChanged)
     layoutSelector.setAccessibilityLabel("Menu bar layout")
-    for (index, title) in ["Separate", "One"].enumerated() {
+    for (index, title) in ["Separate", "One", "Rotate"].enumerated() {
       layoutSelector.setToolTip(title, forSegment: index)
     }
     layoutSelector.heightAnchor.constraint(lessThanOrEqualToConstant: Self.menuBarToolsHeightBudget)
@@ -436,7 +438,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     layoutTitle.font = .systemFont(ofSize: 13, weight: .medium)
     layoutTitle.textColor = .secondaryLabelColor
     layoutSelector.setAccessibilityTitleUIElement(layoutTitle)
-    let layoutHelp = form.text("Separate items or one shared item.")
+    let layoutHelp = form.text("Separate, one, or one rotating slot.")
     let layoutChoice = NSStackView(views: [
       form.controls([layoutTitle, layoutSelector]), layoutHelp,
     ])
@@ -504,8 +506,10 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   }
 
   @objc private func layoutChanged() {
-    guard (0...1).contains(layoutSelector.selectedSegment) else { return }
-    settings.separateItems = layoutSelector.selectedSegment == 0
+    guard MenuBarLayoutKind.allCases.indices.contains(layoutSelector.selectedSegment) else {
+      return
+    }
+    settings.layout = MenuBarLayoutKind.allCases[layoutSelector.selectedSegment]
     individualOrder = settings.readouts
     updateLayoutSelection()
     updatePreview()
@@ -521,7 +525,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
 
   private func updateLayoutSelection() {
     weightSelector.selectedSegment = MenuBarWeight.allCases.firstIndex(of: settings.menuBarWeight)!
-    layoutSelector.selectedSegment = settings.separateItems ? 0 : 1
+    layoutSelector.selectedSegment = MenuBarLayoutKind.allCases.firstIndex(of: settings.layout)!
   }
 
   func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
@@ -579,6 +583,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   @objc private func showHistoryStorage() { onHistory?() }
   func updateMenuBarSettings(_ value: Settings) {
     settings.separateItems = value.separateItems
+    settings.menuBarLayout = value.menuBarLayout
     settings.menuBarWeight = value.menuBarWeight
     settings.readouts = value.readouts
     individualOrder = value.readouts
@@ -737,9 +742,15 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
       MenuBarReadout.makeAll(
         module: $0, snapshot: latest, settings: settings, history: history, clockDate: clockDate)
     }
+    let layout = settings.layout
+    if layout == .rotate {
+      // The Rotate preview is static: it shows the first readout, with live band colours.
+      preview.rotatePreviewBands = previewBands.evaluate(latest, now: latest.uptime)
+    }
     preview.update(
-      groups: settings.separateItems ? groups : [groups.flatMap { $0 }],
-      paused: previewPaused, height: menuBarHeight, weight: settings.menuBarWeight)
+      groups: layout == .separate ? groups : [groups.flatMap { $0 }],
+      paused: previewPaused, height: menuBarHeight, weight: settings.menuBarWeight,
+      layout: layout)
     preview.frame.size = .init(
       width: max(654, preview.preferredWidth), height: max(36, menuBarHeight))
     preview.needsDisplay = true
