@@ -21,13 +21,15 @@ extension AppTheme {
 
 /// Shared template glyphs: detached native items versus readouts inside a single item.
 @MainActor enum MenuBarLayoutIcons {
-  static func control() -> NSSegmentedControl {
+  static func control(includeRotate: Bool = false) -> NSSegmentedControl {
+    let titles = includeRotate ? ["Separate", "One", "Rotate"] : ["Separate", "One"]
+    let images =
+      [image(separate: true), image(separate: false)] + (includeRotate ? [rotateImage()] : [])
     let control = NSSegmentedControl(
-      images: [image(separate: true), image(separate: false)],
-      trackingMode: .selectOne, target: nil, action: nil)
+      images: images, trackingMode: .selectOne, target: nil, action: nil)
     control.controlSize = .small
     control.segmentStyle = .rounded
-    for (index, title) in ["Separate", "One"].enumerated() {
+    for (index, title) in titles.enumerated() {
       control.setWidth(34, forSegment: index)
       control.setToolTip(title, forSegment: index)
     }
@@ -62,6 +64,28 @@ extension AppTheme {
     image.accessibilityDescription = separate ? "Separate" : "One"
     return image
   }
+
+  /// The Rotate glyph: one slot with the module icon in a leading column between two
+  /// short dot rows, the round-5 layout in miniature.
+  private static func rotateImage() -> NSImage {
+    let image = NSImage(size: .init(width: 21, height: 14), flipped: false) { _ in
+      NSColor.black.setFill()
+      let outline = NSBezierPath(
+        roundedRect: .init(x: 0.5, y: 1.5, width: 20, height: 11), xRadius: 2.5, yRadius: 2.5)
+      outline.lineWidth = 1
+      outline.stroke()
+      NSBezierPath(
+        roundedRect: .init(x: 3, y: 4.75, width: 4.5, height: 4.5), xRadius: 0.75, yRadius: 0.75
+      ).fill()
+      for (x, y) in [(9.0, 3.4), (12.5, 3.4), (16.0, 3.4), (9.0, 7.6), (12.5, 7.6), (16.0, 7.6)] {
+        NSBezierPath(ovalIn: .init(x: x, y: y, width: 1.8, height: 1.8)).fill()
+      }
+      return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Rotate"
+    return image
+  }
 }
 
 /// Production readout dimensions with preview-only native-item gaps and boundary outlines.
@@ -72,12 +96,15 @@ extension AppTheme {
   /// Keep preview ink clear of its outline without changing production readout geometry.
   private static let outlineInset: CGFloat = 1.5
   func update(
-    groups: [[MenuBarReadout]], paused: Bool, height: CGFloat, weight: MenuBarWeight = .regular
+    groups: [[MenuBarReadout]], paused: Bool, height: CGFloat, weight: MenuBarWeight = .regular,
+    layout: MenuBarLayoutKind = .separate
   ) {
-    if renderers.count != groups.count {
+    // The Rotate slot is its own renderer over the whole single group.
+    let rotating = layout == .rotate && groups.count == 1
+    if renderers.count != groups.count || rotating != (renderers.first is RotateSlotView) {
       for renderer in renderers { renderer.removeFromSuperview() }
       renderers = groups.map { _ in
-        let view = MenuBarReadoutView()
+        let view: MenuBarReadoutView = rotating ? RotateSlotView() : MenuBarReadoutView()
         addSubview(view)
         return view
       }
@@ -90,6 +117,9 @@ extension AppTheme {
       renderer.weight = weight
       renderer.readouts = readings
       renderer.paused = paused
+      if let renderer = renderer as? RotateSlotView {
+        renderer.bands = rotatePreviewBands
+      }
       renderer.frame = .init(
         x: x, y: max(0, (36 - height) / 2), width: renderer.preferredWidth, height: height)
       renderer.needsDisplay = true
@@ -97,6 +127,15 @@ extension AppTheme {
     }
     preferredWidth = x
     needsDisplay = true
+  }
+  /// Live band evaluation for the static Rotate preview, supplied by the settings host.
+  var rotatePreviewBands: [Module: RotateBand] = [:] {
+    didSet {
+      for renderer in renderers {
+        (renderer as? RotateSlotView)?.bands = rotatePreviewBands
+        renderer.needsDisplay = true
+      }
+    }
   }
   override func draw(_ dirtyRect: NSRect) {
     NSColor.labelColor.withAlphaComponent(0.06).setStroke()

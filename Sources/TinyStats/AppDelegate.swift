@@ -580,7 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private func updateTitles(clockOnly: Bool = false) {
     statusItems.update(
       snapshot: snapshot, history: history, settings: settings, clockDate: clockDate,
-      paused: paused, clockOnly: clockOnly)
+      paused: paused, clockOnly: clockOnly, popoverOpen: popover?.isShown == true)
     // A power-source change can hide the Power item; its dropdown must not outlive it,
     // and a click queued while a close is in flight must not reopen it later.
     if let pending = pendingStatusOpen, statusItems.hiddenModules.contains(pending.module) {
@@ -1030,7 +1030,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private func applyPreferences(_ value: Settings) {
     let settings = PreferencesApplication.merging(value, current: self.settings)
     let rebuild =
-      self.settings.separateItems != settings.separateItems
+      self.settings.layout != settings.layout
+      || self.settings.separateItems != settings.separateItems
       || self.settings.readouts != settings.readouts
     self.settings = settings
     settings.save(to: Self.preferenceStore)

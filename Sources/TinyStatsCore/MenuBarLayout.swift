@@ -8,6 +8,27 @@ public enum MenuBarLayoutAction: Equatable, Sendable {
   case toggle, left, right, start, end
 }
 
+/// The menu-bar layout shown by the icon-only Layout control. The saved `separateItems`
+/// Bool keeps its original Separate/One meaning; Rotate is an additional saved option
+/// (`menuBarLayout`) that no existing profile is migrated into. Choosing Separate or One
+/// keeps `separateItems` authoritative so older versions and both layouts behave exactly
+/// as before; choosing Rotate leaves the saved Separate/One choice untouched for the
+/// switch back.
+public enum MenuBarLayoutKind: String, Codable, CaseIterable, Sendable {
+  case separate, one, rotate
+
+  public var title: String {
+    switch self {
+    case .separate: "Separate"
+    case .one: "One"
+    case .rotate: "Rotate"
+    }
+  }
+
+  /// One native status item is shared by One and Rotate.
+  public var usesSingleItem: Bool { self != .separate }
+}
+
 extension Settings {
   /// Adopt only a complete native arrangement; partial/offscreen/duplicate frames are not a layout.
   /// Used on the existing refresh to migrate and retain native ⌘-drag positions in `readouts`.

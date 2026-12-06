@@ -19,6 +19,18 @@ struct MenuBarReadout {
   var isNetwork = false
   var module: Module? = nil
 
+  /// A readout whose current value is missing is skipped by the Rotate layout: it is
+  /// never shown as a fabricated zero and gets no dot.
+  var hasReading: Bool {
+    if module == .network {
+      return value != "↑ —" || (secondary ?? "") != "↓ —"
+    }
+    if module == .clock { return true }
+    // The Power readout always has a state value: a level, or "AC" without a battery.
+    if module == .battery { return true }
+    return value != "—"
+  }
+
   func coreKind(at index: Int) -> CPUCoreKind {
     guard coreKinds.count == cores.count, coreKinds.indices.contains(index) else { return .unknown }
     return coreKinds[index]
@@ -177,7 +189,9 @@ struct MenuBarReadout {
 
 /// One immediate-mode view per status button. Symbols and fonts are bounded shared caches;
 /// graphs reuse the sampled history. No layers, animations or additional timers.
-@MainActor final class MenuBarReadoutView: SystemStyledView {
+/// The Rotate layout subclasses it to draw the rotating single slot from the same
+/// `readouts` deliveries.
+@MainActor class MenuBarReadoutView: SystemStyledView {
   var readouts: [MenuBarReadout] = []
   var paused = false
   // Shared compact geometry for native items, previews and segment hit testing.
@@ -189,11 +203,11 @@ struct MenuBarReadout {
   var typography: MenuBarTypography { .forWeight(weight) }
   // Preserve the parent status button's click behavior.
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  private func font(_ item: MenuBarReadout) -> NSFont { typography.fonts[item.appearance.size]! }
-  private func size(_ value: String, font: NSFont) -> NSSize {
+  func font(_ item: MenuBarReadout) -> NSFont { typography.fonts[item.appearance.size]! }
+  func size(_ value: String, font: NSFont) -> NSSize {
     (value as NSString).size(withAttributes: [.font: font])
   }
-  private func stackWidth(_ item: MenuBarReadout) -> CGFloat {
+  func stackWidth(_ item: MenuBarReadout) -> CGFloat {
     if item.isNetwork { return typography.networkStackWidths[item.appearance.size]! }
     return max(
       29,
@@ -205,7 +219,7 @@ struct MenuBarReadout {
           ).width,
           size(item.secondary ?? item.value, font: stackedFont(item)).width)))
   }
-  private func stackedFont(_ item: MenuBarReadout) -> NSFont {
+  func stackedFont(_ item: MenuBarReadout) -> NSFont {
     // Two value lines fit in the same native menu bar height as a label/value pair.
     item.secondary == nil ? font(item) : typography.networkFonts[item.appearance.size]!
   }
@@ -535,8 +549,7 @@ struct MenuBarReadout {
   }
   // Keep direction markers at the leading edge so short rates do not look like
   // inter-item padding. The numeric field still has a fixed, right-aligned edge.
-  private func networkText(palette: MenuBarPalette, _ value: String, in rect: NSRect, font: NSFont)
-  {
+  func networkText(palette: MenuBarPalette, _ value: String, in rect: NSRect, font: NSFont) {
     guard let direction = value.first, direction == "↑" || direction == "↓" else {
       text(palette: palette, value, in: rect, font: font, rightAligned: true)
       return
@@ -544,14 +557,14 @@ struct MenuBarReadout {
     text(palette: palette, String(direction), in: rect, font: font)
     text(palette: palette, String(value.dropFirst()), in: rect, font: font, rightAligned: true)
   }
-  private func clockWidth(_ line: ClockMenuLine, font: NSFont, stacked: Bool) -> CGFloat {
+  func clockWidth(_ line: ClockMenuLine, font: NSFont, stacked: Bool) -> CGFloat {
     ceil(
       line.parts.reduce(CGFloat.zero) { width, part in
         if case .text(let text) = part { return width + size(text, font: font).width }
         return width + (stacked ? 14 : 22)
       })
   }
-  private func drawClock(
+  func drawClock(
     palette: MenuBarPalette,
     _ line: ClockMenuLine, in rect: NSRect, font: NSFont, color: NSColor, stacked: Bool
   ) {

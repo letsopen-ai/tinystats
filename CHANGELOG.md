@@ -4,6 +4,7 @@ All notable changes to TinyStats. Versions marked "preview" were development bui
 
 ## Unreleased
 
+- Added the approved **Rotate** menu-bar layout as a third icon-only Layout choice (Separate / One / Rotate): one native status item takes turns through the enabled readouts with the round-6c pixel-snapped module glyphs, two distance-graded dot rows (cap 4 per row, edge dots carrying the worst hidden severity), a fixed slot width, hysteresis bands on sustained CPU/GPU load, memory pressure, startup-disk use, thermal state and battery level, a 260 ms Core Animation cut started from the sampler tick (instant under Reduce Motion), a click opening the overall summary, and an accessibility label speaking the readout, its position and every elevated state. Rotation advances only on existing sampler ticks (≈4 s dwell), pauses on hover and while the dropdown is open, and skips unavailable readouts. Existing profiles are never migrated into Rotate; Separate and One keep the saved `separateItems` meaning exactly as before.
 - Show the running version in the status-item right-click menu and at the top-right of the Settings window, so it is visible without opening About or Software Update.
 
 ## 0.38.0 — 2026-12-06

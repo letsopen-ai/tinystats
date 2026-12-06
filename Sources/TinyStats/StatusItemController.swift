@@ -12,6 +12,11 @@ import TinyStatsCore
   private var orderObservation = MenuBarOrderObservation()
   private var rebuilding = false
   private var separateItems = true
+  /// Rotate layout: one item that cycles through the readouts (implies !separateItems).
+  private var rotate = false
+  /// Band evaluation for the Rotate slot, on the sampler's monotonic clock.
+  private var bandEngine = RotateBandEngine()
+  private var rotateBands: [Module: RotateBand] = [:]
   private var weight: MenuBarWeight?
   /// Enabled modules currently hidden by the power-source choice (never "disabled").
   private(set) var hiddenModules: Set<Module> = []
@@ -38,11 +43,12 @@ import TinyStatsCore
 
   /// Owned-view injection exercises the same adapter without creating real status items.
   init(
-    targets: [Target]? = nil, combined: Bool = false,
+    targets: [Target]? = nil, combined: Bool = false, rotating: Bool = false,
     mouseLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
   ) {
     suppliedTargets = targets
-    separateItems = !combined
+    rotate = rotating
+    separateItems = !(combined || rotating)
     self.mouseLocation = mouseLocation
     for target in targets ?? [] {
       suppliedReadouts[ObjectIdentifier(target.readout)] = target.readout.readouts
@@ -50,6 +56,7 @@ import TinyStatsCore
   }
 
   var isCombined: Bool { !separateItems }
+  var isRotating: Bool { rotate }
 
   var targets: [Target] {
     let base =
@@ -58,11 +65,20 @@ import TinyStatsCore
         entry.item.button.map { Target(module: entry.module, button: $0, readout: entry.readout) }
       }
     // One's keyboard/VoiceOver fallback is the first module actually drawn, including the
-    // TinyStats overview that replaces an all-hidden list, never a hidden module.
-    guard !separateItems, let first = presentedCombined.first else { return base }
+    // TinyStats overview that replaces an all-hidden list, never a hidden module. The
+    // Rotate slot opens the overall summary from anywhere on the item.
+    guard !separateItems else { return base }
+    let fallback: Module
+    if rotate {
+      fallback = .overview
+    } else if let first = presentedCombined.first {
+      fallback = first
+    } else {
+      return base
+    }
     return base.map { target in
       var target = target
-      target.module = first
+      target.module = fallback
       return target
     }
   }
@@ -70,7 +86,7 @@ import TinyStatsCore
   /// Shared layout plan, testable without creating real menu bar items.
   static func groups(for settings: Settings) -> [[Module]] {
     let modules = settings.readouts.isEmpty ? [.overview] : settings.readouts
-    return settings.separateItems ? modules.map { [$0] } : [modules]
+    return settings.layout == .separate ? modules.map { [$0] } : [modules]
   }
 
   var firstButton: NSStatusBarButton? { items.first?.item.button }
@@ -183,7 +199,8 @@ import TinyStatsCore
         order: settings.readouts, defaults: .standard, autosaveName: autosaveName)
     }
     removeAll()
-    separateItems = settings.separateItems
+    separateItems = settings.layout == .separate
+    rotate = settings.layout == .rotate
     weight = settings.menuBarWeight
     orderObservation = MenuBarOrderObservation()
     let modules = settings.readouts.isEmpty ? [.overview] : settings.readouts
@@ -208,7 +225,8 @@ import TinyStatsCore
       separateItems ? separateModules(settings).map { [$0] } : Self.groups(for: settings)
     for group in groups.reversed() {
       guard let module = group.first else { continue }
-      makeItem(module)
+      // The Rotate slot is one native item opening the overall summary.
+      makeItem(rotate ? .overview : module)
     }
   }
 
@@ -230,7 +248,8 @@ import TinyStatsCore
     item.button?.font = Self.buttonFont(weight)
     item.button?.setAccessibilityIdentifier(
       "\(Bundle.main.bundleIdentifier ?? "tinystats").readout.\(module.rawValue)")
-    let readout = MenuBarReadoutView(frame: .zero)
+    let readout: MenuBarReadoutView =
+      rotate ? RotateSlotView(frame: .zero) : MenuBarReadoutView(frame: .zero)
     readout.weight = weight
     if appearanceObserver == nil {
       readout.onAppearanceChange = appearanceChange
@@ -308,7 +327,7 @@ import TinyStatsCore
   }
   func update(
     snapshot: Snapshot, history: [HistoryPoint], settings: Settings, clockDate: Date,
-    paused: Bool, clockOnly: Bool = false
+    paused: Bool, clockOnly: Bool = false, popoverOpen: Bool = false
   ) {
     // An empty battery list is also what a failed read returns: keep the last confirmed source.
     if let confirmed = PowerSourceKind.confirmed(snapshot.batteries) {
@@ -320,6 +339,9 @@ import TinyStatsCore
     let presented = settings.presentedReadouts(
       batteries: snapshot.batteries, lastKnown: lastConfirmedSource)
     presentedCombined = presented.isEmpty ? [.overview] : presented
+    if rotate {
+      rotateBands = bandEngine.evaluate(snapshot, now: snapshot.uptime)
+    }
     if hidden != hiddenModules {
       hiddenModules = hidden
       applyPowerSourceVisibility(settings: settings)
@@ -342,9 +364,22 @@ import TinyStatsCore
         )
       }
       view.paused = paused
+      if let view = view as? RotateSlotView {
+        view.bands = rotateBands
+        view.popoverOpen = popoverOpen
+        view.tick(now: snapshot.uptime, clockOnly: clockOnly)
+      }
       item.length = view.preferredWidth
       if let button = item.button { view.frame = button.bounds }
       view.needsDisplay = true
+      if let view = view as? RotateSlotView {
+        // Clicking the rotating slot opens the overall summary, so the label speaks the
+        // rotation: the readout on screen, its position and every elevated readout.
+        item.button?.toolTip =
+          "TinyStats\(paused ? " · paused":"") — click for the system overview; right-click for options"
+        item.button?.setAccessibilityLabel("TinyStats: \(view.spokenSummary())")
+        continue
+      }
       let title = modules.map {
         readout($0, snapshot: snapshot, settings: settings, clockDate: clockDate)
       }.joined(separator: ", ")
