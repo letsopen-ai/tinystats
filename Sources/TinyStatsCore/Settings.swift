@@ -144,7 +144,11 @@ public struct Settings: Codable, Equatable, Sendable {
     interval = (try? container.decode(Double.self, forKey: .interval)) ?? fallback.interval
     separateItems = (try? container.decode(Bool.self, forKey: .separateItems)) ?? true
     // A missing or malformed Rotate value falls back to the saved Separate/One choice.
-    menuBarLayout = try? container.decode(MenuBarLayoutKind.self, forKey: .menuBarLayout)
+    // Only Rotate is stored here: a damaged or newer "separate"/"one" must never override
+    // the authoritative `separateItems` value.
+    menuBarLayout =
+      (try? container.decode(MenuBarLayoutKind.self, forKey: .menuBarLayout))
+      .flatMap { $0 == .rotate ? $0 : nil }
     menuBarWeight = (try? container.decode(MenuBarWeight.self, forKey: .menuBarWeight)) ?? .regular
     // Obsolete menuBarSpacing is intentionally an unknown key: all layouts are compact.
     // Keep every recognized choice in order, even if a future/damaged entry is present.

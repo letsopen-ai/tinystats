@@ -9,6 +9,9 @@ struct MenuBarReadout {
   var charging = false
   var batteryAbsent = false
   var batteryShowsValue = false
+  /// On battery at 20% or below: the Rotate slot shows the Power glyph's low face. Decided
+  /// from the battery reading's power source, never from the charging state alone.
+  var powerLowFace = false
   var progress: Double?
   var historyMaximum: Double? = 100
   var values: [Double?] = []
@@ -166,6 +169,7 @@ struct MenuBarReadout {
       batteryAbsent: module == .battery && s.batteries.isEmpty,
       batteryShowsValue: module == .battery && style == .battery
         && settings.batteryMenu.showIconValue,
+      powerLowFace: module == .battery && RotateBandEngine.powerUsesLowFace(s.batteries),
       progress: progress, historyMaximum: historyMaximum,
       values: values,
       secondValues: module == .network ? Array(history.suffix(40)).map(\.upload) : [],

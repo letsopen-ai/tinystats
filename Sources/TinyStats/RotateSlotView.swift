@@ -4,9 +4,9 @@ import TinyStatsCore
 
 /// Band colours for the Rotate slot, resolved in the status item's appearance. Status-item
 /// graphics stay monochrome except these approved semantic-state colours: the on-screen
-/// icon and value take the full warning/critical tones (darkened on light bars, mirroring
-/// the existing per-bar accent adjustment) and waiting dots take the muted tan/rose, with
-/// Increase Contrast variants. All values come from the approved round-5 prototype.
+/// icon and value take the full mid-high/high tones and waiting dots take the muted
+/// tan/rose, with Increase Contrast variants. Every value is a named constant in
+/// `SystemStyle` (`rotateOn…`, `rotateWaiting…`), taken from the approved designs.
 @MainActor struct RotateSlotPalette {
   let dark: Bool
   let increaseContrast: Bool
@@ -20,40 +20,24 @@ import TinyStatsCore
       ink: palette.text)
   }
 
-  private static func color(_ hex: UInt32) -> NSColor {
-    NSColor(
-      srgbRed: CGFloat((hex >> 16) & 255) / 255,
-      green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
-  }
-
   /// The on-screen icon and the value number: ink at low/mid/unbanded, full orange at
   /// mid-high, full red at high.
   func onColor(_ band: RotateBand) -> NSColor {
-    switch (band, dark, increaseContrast) {
-    case (.midHigh, false, false): Self.color(0xC77400)
-    case (.midHigh, true, false): Self.color(0xFF9F0A)
-    case (.midHigh, false, true): Self.color(0xC93400)
-    case (.midHigh, true, true): Self.color(0xFFB340)
-    case (.high, false, false): Self.color(0xE0261C)
-    case (.high, true, false): Self.color(0xFF453A)
-    case (.high, false, true): Self.color(0xD70015)
-    case (.high, true, true): Self.color(0xFF6961)
-    case (.none, _, _): ink
+    switch band {
+    case .midHigh: SystemStyle.rotateOnMidHigh.color(dark: dark, increaseContrast: increaseContrast)
+    case .high: SystemStyle.rotateOnHigh.color(dark: dark, increaseContrast: increaseContrast)
+    case .none: ink
     }
   }
 
   /// A waiting dot's muted tan or rose.
   func waitingColor(_ band: RotateBand) -> NSColor {
-    switch (band, dark, increaseContrast) {
-    case (.midHigh, false, false): Self.color(0xD3A877)
-    case (.midHigh, true, false): Self.color(0x86704F)
-    case (.midHigh, false, true): Self.color(0xA87A45)
-    case (.midHigh, true, true): Self.color(0xA88A63)
-    case (.high, false, false): Self.color(0xD99D97)
-    case (.high, true, false): Self.color(0x946059)
-    case (.high, false, true): Self.color(0xB4625B)
-    case (.high, true, true): Self.color(0xB07670)
-    case (.none, _, _): ink
+    switch band {
+    case .midHigh:
+      SystemStyle.rotateWaitingMidHigh.color(dark: dark, increaseContrast: increaseContrast)
+    case .high:
+      SystemStyle.rotateWaitingHigh.color(dark: dark, increaseContrast: increaseContrast)
+    case .none: ink
     }
   }
 
@@ -85,7 +69,7 @@ import TinyStatsCore
   var popoverOpen = false {
     didSet {
       if popoverOpen { interruptCut() }
-      needsDisplay = popoverOpen != oldValue
+      if popoverOpen != oldValue { needsDisplay = true }
     }
   }
   private var hovered = false
@@ -146,10 +130,42 @@ import TinyStatsCore
       + CGFloat(RotateSlotMetrics.trailingPadding)
   }
 
-  /// The text column reserves the widest enabled readout so neighbouring items never
-  /// shift as the slot rotates.
+  /// The design's text column (about 50 pt for the stacked style) is the minimum.
+  static let minimumTextColumn: CGFloat = 50
+
+  /// The text column is sized from reserved per-module templates ("100%", the widest
+  /// weather label, the network stack, …), not from the values on screen, so the item
+  /// width stays fixed as the slot rotates and as readings change. The current content
+  /// only widens it when it exceeds its template (a custom clock format).
   private var textColumnWidth: CGFloat {
-    max(29, ceil(readouts.map(columnWidth).max() ?? 0))
+    max(Self.minimumTextColumn, ceil(readouts.map(reservedWidth).max() ?? 0))
+  }
+
+  private func reservedWidth(_ item: MenuBarReadout) -> CGFloat {
+    var width = columnWidth(item)
+    guard let module = item.module else { return width }
+    let value = stackedFont(item)
+    func reserve(_ template: String, font: NSFont) {
+      width = max(width, ceil(size(template, font: font).width))
+    }
+    switch module {
+    case .cpu, .gpu, .memory, .disks, .battery:
+      reserve("100%", font: value)
+    case .sensors:
+      reserve("100°C", font: value)
+      reserve("9999 RPM", font: value)
+    case .weather:
+      reserve("-00°F", font: value)
+      // The longest labels the Weather readout can show.
+      for label in ["Thunderstorm", "Set location", "Unavailable"] {
+        reserve(label, font: typography.small)
+      }
+    case .clock:
+      reserve("00:00 AM", font: value)
+    case .network, .overview:
+      break
+    }
+    return width
   }
 
   private func columnWidth(_ item: MenuBarReadout) -> CGFloat {
@@ -228,7 +244,7 @@ import TinyStatsCore
     case .disks:
       band == .high ? "almost out of space" : "nearly full"
     case .sensors:
-      band == .high ? "thermal state Critical" : "thermal state Fair"
+      band == .high ? "thermal state Critical" : "thermal state elevated"
     case .battery:
       band == .high ? "battery very low" : "battery low"
     default:
@@ -350,21 +366,19 @@ import TinyStatsCore
   }
 
   /// The Power glyph's low face: on battery at 20% or below the slot never shows a fuller
-  /// battery than the number (round-6 Q12, as designed in the round-5 mockups).
-  private func powerLowFace(_ item: MenuBarReadout?, band: RotateBand) -> Bool {
-    if band.isElevated { return true }
-    guard let item else { return false }
-    return !item.charging && (item.progress ?? 100) <= 20
+  /// battery than the number (round-6 Q12, as designed in the round-5 mockups). The
+  /// readout carries the decision from the battery reading's power source
+  /// (`RotateBandEngine.powerUsesLowFace`), so AC at a low level keeps the normal face.
+  func powerLowFace(for module: Module) -> Bool {
+    module == .battery && readouts.first { $0.module == module }?.powerLowFace == true
   }
 
   private func drawModuleGlyph(
     _ module: Module, band: RotateBand, center: NSPoint, size: Double,
     ink: RotateSlotPalette, alpha: Double
   ) {
-    let item = readouts.first { $0.module == module }
     guard
-      let glyph = RotateGlyphs.glyph(
-        for: module, powerLowFace: module == .battery && powerLowFace(item, band: band))
+      let glyph = RotateGlyphs.glyph(for: module, powerLowFace: powerLowFace(for: module))
     else { return }
     RotateGlyphs.draw(
       glyph, center: center, size: size,
@@ -449,12 +463,10 @@ import TinyStatsCore
     }
     let frames = cut.wraps ? Self.wrapFrames : Self.advanceFrames
     var images: [CGImage] = []
-    var times: [NSNumber] = []
     for index in 0...frames {
       let progress = Double(index) / Double(frames)
       if let image = renderCutFrame(cut, progress: progress, scale: scale) {
         images.append(image)
-        times.append(NSNumber(value: progress))
       }
     }
     guard images.count == frames + 1 else {
@@ -464,30 +476,45 @@ import TinyStatsCore
     let cover = RotateCutFrameView(frame: bounds)
     cover.autoresizingMask = [.width, .height]
     cover.onFinished = { [weak self, weak cover] in self?.cutFinished(cover) }
-    cover.play(
-      images, keyTimes: times,
-      duration: cut.wraps ? Self.wrapDuration : Self.advanceDuration)
+    // The cover keeps showing the final frame (the cut's end state) once the animation
+    // ends, so the slot never goes blank before the resting drawing takes over.
+    cover.play(images, duration: cut.wraps ? Self.wrapDuration : Self.advanceDuration)
     addSubview(cover)
     cutView = cover
-    // The view beneath already redraws the cut's end state; the cover hides it until
-    // the animation finishes.
+    // The resting drawing beneath stays empty while the cover plays; `cutFinished`
+    // redraws it before the cover is removed.
     needsDisplay = true
   }
 
-  /// A running cut jumps to its end state (used when the dropdown opens mid-cut).
+  /// A running cut jumps to its end state (used when the dropdown opens mid-cut and when
+  /// the item leaves its window). The animation and its frames are released at once.
   func interruptCut() {
     guard let cutView else { return }
     self.cutView = nil
-    cutView.interrupt()
     needsDisplay = true
+    // Draw the resting end state before the cover goes away.
+    displayIfNeeded()
+    cutView.interrupt()
   }
 
   private func cutFinished(_ cover: RotateCutFrameView?) {
     guard let cover, cutView === cover else { return }
     cutView = nil
-    cover.removeFromSuperview()
     needsDisplay = true
+    displayIfNeeded()
+    cover.interrupt()
   }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    // A status item removed mid-cut must not keep the cover and its frames alive until
+    // the animation stops.
+    if newWindow == nil { interruptCut() }
+    super.viewWillMove(toWindow: newWindow)
+  }
+
+  /// True while a cut's cover layer is playing (for tests).
+  var isCutting: Bool { cutView != nil }
+  var cutCover: RotateCutFrameView? { cutView }
 
   private func renderCutFrame(_ cut: RotateCut, progress: Double, scale: CGFloat) -> CGImage? {
     let width = Int((bounds.width * scale).rounded())
@@ -734,22 +761,34 @@ import TinyStatsCore
   // Clicks belong to the parent status button.
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  func play(_ frames: [CGImage], keyTimes: [NSNumber], duration: Double) {
-    guard let layer, frames.count == keyTimes.count, !frames.isEmpty else { return }
+  static let animationKey = "rotate-cut"
+
+  /// Plays `frames` as a discrete `contents` animation. A discrete keyframe animation
+  /// takes one more key time than values: frame i shows over [i/n, (i+1)/n), so the last
+  /// frame (the end state) is on screen for its full slice. The layer's own contents are
+  /// that last frame, so it stays visible after the animation is removed.
+  func play(_ frames: [CGImage], duration: Double) {
+    guard let layer, let last = frames.last else { return }
+    let count = Double(frames.count)
     let animation = CAKeyframeAnimation(keyPath: "contents")
     animation.values = frames
-    animation.keyTimes = keyTimes
+    animation.keyTimes = (0...frames.count).map { NSNumber(value: Double($0) / count) }
     animation.calculationMode = .discrete
     animation.duration = duration
     animation.delegate = self
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    layer.add(animation, forKey: "rotate-cut")
+    layer.contents = last
+    layer.add(animation, forKey: Self.animationKey)
     CATransaction.commit()
   }
 
+  /// Ends the cut: drops the animation (and with it every frame but the final one), the
+  /// delegate callback and the view itself.
   func interrupt() {
-    layer?.removeAnimation(forKey: "rotate-cut")
+    onFinished = nil
+    layer?.removeAnimation(forKey: Self.animationKey)
+    layer?.contents = nil
     removeFromSuperview()
   }
 

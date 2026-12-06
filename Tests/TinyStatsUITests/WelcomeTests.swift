@@ -1017,3 +1017,44 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     #expect(stage.updates.accessibilityHelp()?.contains("Development builds never check") == true)
   }
 }
+
+@Test @MainActor func welcomeTourLeavesARotateProfileThroughSeparateAndOne() throws {
+  _ = NSApplication.shared
+  var settings = Settings()
+  settings.readouts = [.cpu, .memory, .network]
+  settings.separateItems = false
+  settings.layout = .rotate
+  let controller = WelcomeController(settings: { settings }, initialStep: 1)
+  defer { controller.close() }
+  controller.onMenuBarChange = { settings = $0 }
+  let root = try #require(controller.window?.contentView)
+  let presets = try #require(welcomeViews(root).compactMap { $0 as? NSSegmentedControl }.first)
+  let preview = try #require(welcomeViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
+  // A Rotate profile shows neither Separate nor One as selected, and previews one group.
+  #expect(presets.selectedSegment == -1)
+  #expect(preview.renderers.count == 1)
+  #expect(settings.layout == .rotate)
+  // Choosing Separate really leaves Rotate and the preview follows.
+  presets.selectedSegment = 0
+  try welcomeActivate(presets)
+  #expect(settings.layout == .separate && settings.menuBarLayout == nil)
+  #expect(settings.separateItems)
+  #expect(preview.renderers.count == settings.readouts.count)
+  // Back into Rotate by saved settings, then One.
+  settings.layout = .rotate
+  let reopened = WelcomeController(settings: { settings }, initialStep: 1)
+  defer { reopened.close() }
+  reopened.onMenuBarChange = { settings = $0 }
+  let reopenedRoot = try #require(reopened.window?.contentView)
+  let reopenedPresets = try #require(
+    welcomeViews(reopenedRoot).compactMap { $0 as? NSSegmentedControl }.first)
+  #expect(reopenedPresets.selectedSegment == -1)
+  let reopenedPreview = try #require(
+    welcomeViews(reopenedRoot).compactMap { $0 as? MenuBarPreviewView }.first)
+  #expect(reopenedPreview.renderers.count == 1)
+  reopenedPresets.selectedSegment = 1
+  try welcomeActivate(reopenedPresets)
+  #expect(settings.layout == .one && settings.menuBarLayout == nil)
+  #expect(!settings.separateItems)
+  #expect(reopenedPreview.renderers.count == 1)
+}

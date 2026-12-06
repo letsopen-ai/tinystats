@@ -463,14 +463,21 @@ enum WelcomePresentation {
   @objc private func presetChanged() {
     guard (0...1).contains(presetSelector.selectedSegment) else { return }
     var settings = currentSettings()
-    settings.separateItems = presetSelector.selectedSegment == 0
+    // Choosing Separate or One also leaves a saved Rotate profile.
+    settings.layout = presetSelector.selectedSegment == 0 ? .separate : .one
     settings.validate()
     onMenuBarChange?(settings)
     updatePreview(settings)
   }
   private func updatePreview(_ settings: Settings) {
     for picker in styles.values { picker.update(settings: settings) }
-    presetSelector.selectedSegment = settings.separateItems ? 0 : 1
+    // The tour offers Separate and One only: a Rotate profile shows no selected segment.
+    presetSelector.selectedSegment =
+      switch settings.layout {
+      case .separate: 0
+      case .one: 1
+      case .rotate: -1
+      }
     menuStage?.update(settings)
   }
   @objc private func historyChanged() {

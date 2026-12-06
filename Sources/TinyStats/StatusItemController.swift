@@ -16,7 +16,7 @@ import TinyStatsCore
   private var rotate = false
   /// Band evaluation for the Rotate slot, on the sampler's monotonic clock.
   private var bandEngine = RotateBandEngine()
-  private var rotateBands: [Module: RotateBand] = [:]
+  private(set) var rotateBands: [Module: RotateBand] = [:]
   private var weight: MenuBarWeight?
   /// Enabled modules currently hidden by the power-source choice (never "disabled").
   private(set) var hiddenModules: Set<Module> = []
@@ -199,8 +199,7 @@ import TinyStatsCore
         order: settings.readouts, defaults: .standard, autosaveName: autosaveName)
     }
     removeAll()
-    separateItems = settings.layout == .separate
-    rotate = settings.layout == .rotate
+    applyLayout(settings.layout)
     weight = settings.menuBarWeight
     orderObservation = MenuBarOrderObservation()
     let modules = settings.readouts.isEmpty ? [.overview] : settings.readouts
@@ -227,6 +226,27 @@ import TinyStatsCore
       guard let module = group.first else { continue }
       // The Rotate slot is one native item opening the overall summary.
       makeItem(rotate ? .overview : module)
+    }
+  }
+
+  /// Adopts a layout. Entering or leaving Rotate drops the band state: a band (or a
+  /// pending onset) from before hours in another layout must not show for the first
+  /// seconds, or skip the sustained wait, when Rotate comes back.
+  func applyLayout(_ layout: MenuBarLayoutKind) {
+    let wasRotating = rotate
+    separateItems = layout == .separate
+    rotate = layout == .rotate
+    if wasRotating != rotate {
+      bandEngine = RotateBandEngine()
+      rotateBands = [:]
+    }
+  }
+
+  /// Pushes the dropdown's presence to the Rotate slot at once, so opening it mid-cut jumps
+  /// the cut to its end state and rotation freezes without waiting for the next tick.
+  func setPopoverOpen(_ open: Bool) {
+    for target in targets {
+      (target.readout as? RotateSlotView)?.popoverOpen = open
     }
   }
 
@@ -289,7 +309,10 @@ import TinyStatsCore
   }
 
   func removeAll() {
-    for (_, item, _) in items { NSStatusBar.system.removeStatusItem(item) }
+    for (_, item, readout) in items {
+      (readout as? RotateSlotView)?.interruptCut()
+      NSStatusBar.system.removeStatusItem(item)
+    }
     items = []
   }
 

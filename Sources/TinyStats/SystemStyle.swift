@@ -61,13 +61,43 @@ enum SystemStyle {
     .clock: .init("Time", 0xCF40DF, 0xF5A1FF, 0xC55F00, 0xFFF59A),
     .weather: .init("Weather", 0x008CBA, 0x50EFFF, 0x8340F5, 0xA891FF),
   ]
+  /// One Rotate-layout state colour: the approved sRGB value on light and dark bars, and
+  /// the design's Increase Contrast tint for each.
+  struct RotateStateColor {
+    let light: UInt32, dark: UInt32, lightContrast: UInt32, darkContrast: UInt32
+
+    func color(dark isDark: Bool, increaseContrast: Bool) -> NSColor {
+      let hex =
+        switch (isDark, increaseContrast) {
+        case (false, false): light
+        case (true, false): dark
+        case (false, true): lightContrast
+        case (true, true): darkContrast
+        }
+      return SystemStyle.sRGB(hex)
+    }
+  }
+  /// Rotate state colours, the second named exception to semantic/system colours (see
+  /// Design › Rotate state colours). The slot's icon and value number take the full tone
+  /// at mid-high and high, darkened on light bars from the design's round-6 icon study;
+  /// waiting dots take the muted tan and rose. Text stays neutral and every state keeps a
+  /// non-colour cue (dot size and position, the spoken band words).
+  static let rotateOnMidHigh = RotateStateColor(
+    light: 0xC77400, dark: 0xFF9F0A, lightContrast: 0xC93400, darkContrast: 0xFFB340)
+  static let rotateOnHigh = RotateStateColor(
+    light: 0xE0261C, dark: 0xFF453A, lightContrast: 0xD70015, darkContrast: 0xFF6961)
+  static let rotateWaitingMidHigh = RotateStateColor(
+    light: 0xD3A877, dark: 0x86704F, lightContrast: 0xA87A45, darkContrast: 0xA88A63)
+  static let rotateWaitingHigh = RotateStateColor(
+    light: 0xD99D97, dark: 0x946059, lightContrast: 0xB4625B, darkContrast: 0xB07670)
+
   static func moduleAccent(_ module: Module) -> NSColor {
     modulePalettes[module]?.primary ?? .labelColor
   }
   static func moduleSecondary(_ module: Module) -> NSColor {
     modulePalettes[module]?.secondary ?? neutralSeries
   }
-  private static func sRGB(_ hex: UInt32) -> NSColor {
+  fileprivate static func sRGB(_ hex: UInt32) -> NSColor {
     NSColor(
       srgbRed: Double((hex >> 16) & 255) / 255,
       green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255, alpha: 1)

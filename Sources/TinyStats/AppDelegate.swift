@@ -741,6 +741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     popover.contentViewController = detail
     popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
     let shown = popover.isShown
+    // The Rotate slot freezes and jumps a running cut to its end state right now, not on
+    // the next sampler tick.
+    statusItems.setPopoverOpen(shown)
     worker?.setDetails(shown, module: detail.selected)
     reportPopoverPresentation(shown)
     reportCycleEvent(previewCycleProbe?.didShow(shown, at: ProcessInfo.processInfo.systemUptime))
@@ -785,6 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     reportPopoverPresentation(false)
     reportCycleEvent(previewCycleProbe?.didClose(at: ProcessInfo.processInfo.systemUptime))
     closingPopover = nil
+    statusItems.setPopoverOpen(closed.isShown)
     guard !closed.isShown else { return }
     popoverInteraction.stop()
     previewPopoverCloseDeadline = nil

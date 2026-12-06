@@ -29,8 +29,11 @@ public enum RotateBand: Int, Comparable, Sendable, Equatable {
 public struct RotateBandTracker: Sendable, Equatable {
   public var sustain: Double
   private var band: RotateBand = .none
-  private var risingTo: RotateBand?
-  private var risingSince: Double?
+  /// When the sample first met each band's own entry condition without a break. One timer
+  /// per threshold: a value swinging across the high line (88/92%) keeps its mid-high
+  /// clock running, because it has been at or above that line the whole time.
+  private var midHighSince: Double?
+  private var highSince: Double?
   private var recoveringSince: Double?
 
   public init(sustain: Double = 10) {
@@ -41,34 +44,45 @@ public struct RotateBandTracker: Sendable, Equatable {
 
   public mutating func reset() {
     band = .none
-    risingTo = nil
-    risingSince = nil
+    midHighSince = nil
+    highSince = nil
     recoveringSince = nil
+  }
+
+  private func onset(_ target: RotateBand) -> Double? {
+    target == .high ? highSince : midHighSince
+  }
+
+  private mutating func setOnset(_ target: RotateBand, _ value: Double?) {
+    if target == .high { highSince = value } else { midHighSince = value }
   }
 
   /// `recovering` means the sample is below the current band's exit line.
   public mutating func update(_ sample: RotateBandSample, now: Double) -> RotateBand {
     guard now.isFinite else { return band }
     guard sample.available else {
-      risingTo = nil
-      risingSince = nil
+      midHighSince = nil
+      highSince = nil
       recoveringSince = nil
       return band
     }
+    for target in [RotateBand.midHigh, .high] {
+      if sample.instant >= target {
+        if onset(target) == nil { setOnset(target, now) }
+      } else {
+        setOnset(target, nil)
+      }
+    }
     if sample.instant > band {
       recoveringSince = nil
-      if risingTo != sample.instant {
-        risingTo = sample.instant
-        risingSince = now
-      }
-      if let since = risingSince, now >= since + sustain {
-        band = sample.instant
-        risingTo = nil
-        risingSince = nil
+      // Promote to the highest band whose own condition has held for the full window.
+      for target in [RotateBand.high, .midHigh] where target > band {
+        if let since = onset(target), now >= since + sustain {
+          band = target
+          break
+        }
       }
     } else if sample.instant < band, sample.recovering {
-      risingTo = nil
-      risingSince = nil
       if recoveringSince == nil { recoveringSince = now }
       if let since = recoveringSince, now >= since + sustain {
         band = sample.instant
@@ -76,11 +90,11 @@ public struct RotateBandTracker: Sendable, Equatable {
       }
     } else {
       // Inside the hold region (at the band, or above the exit line): hold the band and
-      // drop any pending onset or recovery.
-      risingTo = nil
-      risingSince = nil
+      // drop any pending recovery.
       recoveringSince = nil
     }
+    // Onsets at or below the held band are spent.
+    for target in [RotateBand.midHigh, .high] where target <= band { setOnset(target, nil) }
     return band
   }
 
@@ -147,6 +161,9 @@ public struct RotateBandEngine: Sendable {
   private var memory = RotateBandTracker()
   private var thermal = RotateBandTracker()
   private var power = RotateBandTracker()
+  /// The last source an internal battery reading confirmed, so a failed read on a laptop
+  /// keeps the source it had.
+  private var lastSource: PowerSourceKind?
 
   public init() {}
 
@@ -164,15 +181,7 @@ public struct RotateBandEngine: Sendable {
       snapshot.startupVolume?.percent, midHigh: 90, high: 95, margin: 2, now: now)
     bands[.sensors] = thermal.updateCategorical(
       Self.thermalBand(snapshot.thermalState), available: true, now: now)
-    if let level = Self.batteryLevel(snapshot.batteries) {
-      bands[.battery] = power.updateContinuous(
-        level, midHigh: 20, high: 10, margin: 3, now: now, inverted: true)
-    } else {
-      // Off battery (or no battery reading at all) no Power band applies. That is a
-      // known state, not a missing reading: an elevated band recovers like any lower
-      // categorical state instead of sticking while the Mac charges.
-      bands[.battery] = power.updateCategorical(.none, available: true, now: now)
-    }
+    bands[.battery] = evaluatePower(snapshot.batteries, now: now)
     return bands
   }
 
@@ -192,13 +201,22 @@ public struct RotateBandEngine: Sendable {
     }
   }
 
-  /// nil when not on battery: the readout then has no band at all, and the sample is
-  /// still "available" so an elevated band can recover while charging.
-  private static func batteryLevel(_ batteries: [BatteryReading]) -> Double? {
-    guard let battery = batteries.first, !battery.externalPower,
-      battery.percent.isFinite, (0...100).contains(battery.percent)
-    else { return nil }
-    return battery.percent
+  /// A confirmed AC source (or a Mac that never reported a battery) has no Power band and
+  /// recovers an elevated one like any lower state. On battery the level bands; an empty
+  /// list or invalid percent while last known on battery is a failed read, which is a
+  /// missing reading: it clears a pending onset and never counts as recovery.
+  private mutating func evaluatePower(_ batteries: [BatteryReading], now: Double) -> RotateBand {
+    if let confirmed = PowerSourceKind.confirmed(batteries) { lastSource = confirmed }
+    switch PowerSourceKind.current(batteries, lastKnown: lastSource) {
+    case .adapter:
+      return power.updateCategorical(.none, available: true, now: now)
+    case .battery:
+      let level = batteries.first.flatMap { reading -> Double? in
+        reading.percent.isFinite && (0...100).contains(reading.percent) ? reading.percent : nil
+      }
+      return power.updateContinuous(
+        level, midHigh: 20, high: 10, margin: 3, now: now, inverted: true)
+    }
   }
 
   /// The Power glyph's low face: on battery at 20% or below the slot never shows a fuller

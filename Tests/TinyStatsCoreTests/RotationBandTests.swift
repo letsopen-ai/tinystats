@@ -255,3 +255,114 @@ private func snapshot(
   #expect(!RotateBandEngine.powerUsesLowFace([battery(8, externalPower: true)]))
   #expect(!RotateBandEngine.powerUsesLowFace([]))
 }
+
+// MARK: - Per-threshold onset timers
+
+@Test func rotateBandsEnterMidHighWhileTheValueSwingsAcrossTheHighLine() {
+  var tracker = RotateBandTracker()
+  var bands: [RotateBand] = []
+  // 88 and 92 alternate every second: the value is at or above 75 the whole time, so mid-high
+  // must start after 10 s even though the instantaneous band flips between mid-high and high.
+  for second in 0...10 {
+    let value: Double = second % 2 == 0 ? 88 : 92
+    bands.append(
+      tracker.updateContinuous(value, midHigh: 75, high: 90, margin: 5, now: Double(second)))
+  }
+  #expect(bands[9] == RotateBand.none)
+  #expect(bands[10] == .midHigh)
+  // High is never entered: its own condition (>= 90) never holds for 10 s in a row.
+  for second in 11...40 {
+    let value: Double = second % 2 == 0 ? 88 : 92
+    #expect(
+      tracker.updateContinuous(value, midHigh: 75, high: 90, margin: 5, now: Double(second))
+        == .midHigh)
+  }
+}
+
+@Test func rotateBandsCountTheFirstWindowTowardMidHighBeforeALaterRise() {
+  var tracker = RotateBandTracker()
+  _ = tracker.updateContinuous(0, midHigh: 75, high: 90, margin: 5, now: 0)
+  // 80 from t=1: mid-high is due at t=11 even though the value moves to 95 at t=6.
+  for second in 1...5 {
+    #expect(
+      tracker.updateContinuous(80, midHigh: 75, high: 90, margin: 5, now: Double(second))
+        == RotateBand.none)
+  }
+  for second in 6...10 {
+    #expect(
+      tracker.updateContinuous(95, midHigh: 75, high: 90, margin: 5, now: Double(second))
+        == RotateBand.none)
+  }
+  #expect(tracker.updateContinuous(95, midHigh: 75, high: 90, margin: 5, now: 11) == .midHigh)
+  // High has held since t=6 and is due at t=16.
+  for second in 12...15 {
+    #expect(
+      tracker.updateContinuous(95, midHigh: 75, high: 90, margin: 5, now: Double(second))
+        == .midHigh)
+  }
+  #expect(tracker.updateContinuous(95, midHigh: 75, high: 90, margin: 5, now: 16) == .high)
+}
+
+// MARK: - Failed battery reads
+
+@Test func rotateBandEngineKeepsThePowerBandThroughFailedBatteryReads() {
+  var engine = RotateBandEngine()
+  var bands: [Module: RotateBand] = [:]
+  for now in stride(from: 0.0, through: 10.0, by: 1) {
+    bands = engine.evaluate(snapshot(battery: (percent: 8, externalPower: false)), now: now)
+  }
+  #expect(bands[.battery] == .high)
+  // An empty list (the shape of a failed read) while last known on battery is a missing
+  // reading: the band survives it however long it lasts.
+  for now in stride(from: 11.0, through: 60.0, by: 1) {
+    bands = engine.evaluate(snapshot(), now: now)
+  }
+  #expect(bands[.battery] == .high)
+  // An invalid percent is the same kind of failed read.
+  for now in stride(from: 61.0, through: 90.0, by: 1) {
+    bands = engine.evaluate(snapshot(battery: (percent: .nan, externalPower: false)), now: now)
+  }
+  #expect(bands[.battery] == .high)
+  // A confirmed AC source still recovers after the sustained window.
+  for now in stride(from: 91.0, through: 100.0, by: 1) {
+    bands = engine.evaluate(snapshot(battery: (percent: 8, externalPower: true)), now: now)
+  }
+  #expect(bands[.battery] == .high)
+  bands = engine.evaluate(snapshot(battery: (percent: 8, externalPower: true)), now: 101)
+  #expect(bands[.battery] == RotateBand.none)
+}
+
+@Test func rotateBandEngineClearsAPendingPowerOnsetOnAFailedRead() {
+  var engine = RotateBandEngine()
+  _ = engine.evaluate(snapshot(battery: (percent: 8, externalPower: false)), now: 0)
+  // The failed read at t=9 clears the pending onset, so t=10 is not yet an onset.
+  _ = engine.evaluate(snapshot(), now: 9)
+  var bands = engine.evaluate(snapshot(battery: (percent: 8, externalPower: false)), now: 10)
+  #expect(bands[.battery] == RotateBand.none)
+  bands = engine.evaluate(snapshot(battery: (percent: 8, externalPower: false)), now: 20)
+  #expect(bands[.battery] == .high)
+}
+
+@Test func rotateBandEngineHasNoPowerBandOnAMacThatNeverReportedABattery() {
+  var engine = RotateBandEngine()
+  var bands: [Module: RotateBand] = [:]
+  for now in stride(from: 0.0, through: 30.0, by: 5) {
+    bands = engine.evaluate(snapshot(), now: now)
+  }
+  #expect(bands[.battery] == RotateBand.none)
+}
+
+// MARK: - Saved layout decoding
+
+@Test func settingsKeepOnlyRotateFromTheSavedMenuBarLayoutKey() throws {
+  func decode(_ json: String) throws -> Settings {
+    try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+  }
+  // Damaged or newer "separate"/"one" values never override `separateItems`.
+  let one = try decode(#"{"separateItems":false,"menuBarLayout":"separate"}"#)
+  #expect(one.menuBarLayout == nil && one.layout == .one)
+  let separate = try decode(#"{"separateItems":true,"menuBarLayout":"one"}"#)
+  #expect(separate.menuBarLayout == nil && separate.layout == .separate)
+  #expect(try decode(#"{"separateItems":true,"menuBarLayout":"rotate"}"#).layout == .rotate)
+  #expect(try decode(#"{"separateItems":false,"menuBarLayout":"bogus"}"#).layout == .one)
+}
