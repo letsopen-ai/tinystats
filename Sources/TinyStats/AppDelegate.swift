@@ -580,7 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private func updateTitles(clockOnly: Bool = false) {
     statusItems.update(
       snapshot: snapshot, history: history, settings: settings, clockDate: clockDate,
-      paused: paused, clockOnly: clockOnly)
+      paused: paused, clockOnly: clockOnly, popoverOpen: popover?.isShown == true)
     // A power-source change can hide the Power item; its dropdown must not outlive it,
     // and a click queued while a close is in flight must not reopen it later.
     if let pending = pendingStatusOpen, statusItems.hiddenModules.contains(pending.module) {
@@ -741,6 +741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     popover.contentViewController = detail
     popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
     let shown = popover.isShown
+    // The Rotate slot freezes and jumps a running cut to its end state right now, not on
+    // the next sampler tick.
+    statusItems.setPopoverOpen(shown)
     worker?.setDetails(shown, module: detail.selected)
     reportPopoverPresentation(shown)
     reportCycleEvent(previewCycleProbe?.didShow(shown, at: ProcessInfo.processInfo.systemUptime))
@@ -785,6 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     reportPopoverPresentation(false)
     reportCycleEvent(previewCycleProbe?.didClose(at: ProcessInfo.processInfo.systemUptime))
     closingPopover = nil
+    statusItems.setPopoverOpen(closed.isShown)
     guard !closed.isShown else { return }
     popoverInteraction.stop()
     previewPopoverCloseDeadline = nil
@@ -1030,7 +1034,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private func applyPreferences(_ value: Settings) {
     let settings = PreferencesApplication.merging(value, current: self.settings)
     let rebuild =
-      self.settings.separateItems != settings.separateItems
+      self.settings.layout != settings.layout
+      || self.settings.separateItems != settings.separateItems
       || self.settings.readouts != settings.readouts
     self.settings = settings
     settings.save(to: Self.preferenceStore)

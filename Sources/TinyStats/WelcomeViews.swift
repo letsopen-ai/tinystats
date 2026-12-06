@@ -98,7 +98,7 @@ enum WelcomeFixture {
     let groups = settings.readouts.map {
       [MenuBarStyleExample.readout(module: $0, style: settings.style(for: $0), settings: settings)]
     }
-    return settings.separateItems ? groups : [groups.flatMap { $0 }]
+    return settings.layout == .separate ? groups : [groups.flatMap { $0 }]
   }
   static var starterSettings: Settings {
     var settings = Settings()

@@ -31,10 +31,10 @@ import Testing
   let root = try #require(controller.window?.contentView)
   let control = try layoutControl(root, "Menu bar layout")
   #expect(control.selectedSegment == 0)
-  #expect(control.segmentCount == 2)
-  #expect((0..<2).map { control.toolTip(forSegment: $0) } == ["Separate", "One"])
+  #expect(control.segmentCount == 3)
+  #expect((0..<3).map { control.toolTip(forSegment: $0) } == ["Separate", "One", "Rotate"])
   #expect(
-    (0..<2).allSatisfy {
+    (0..<3).allSatisfy {
       control.label(forSegment: $0)?.isEmpty != false && control.image(forSegment: $0) != nil
     })
   let preview = try #require(layoutViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
@@ -62,6 +62,20 @@ import Testing
   #expect(
     try layoutControl(#require(reopened.window?.contentView), "Menu bar layout").selectedSegment
       == 1)
+  // The third choice shows the Rotate slot in the live preview and never migrates the
+  // saved Separate/One choice (One was the last selection before it).
+  control.selectedSegment = 2
+  try layoutActivate(control)
+  var rotating = settings
+  rotating.separateItems = false
+  rotating.layout = .rotate
+  #expect(changed == rotating)
+  #expect(changed?.separateItems == false && changed?.menuBarLayout == .rotate)
+  #expect(preview.renderers.count == 1)
+  #expect(preview.renderers.first is RotateSlotView)
+  #expect(
+    preview.renderers.flatMap(\.readouts).map(\.style) == [.horizontal, .horizontal, .text])
+  #expect(StatusItemController.groups(for: try #require(changed)) == [[.cpu, .memory, .network]])
 }
 
 @Test @MainActor func oldSpacingValuesUseCompactGeometryWithoutSpacingControls() throws {
@@ -160,7 +174,7 @@ import Testing
   defer { controller.close() }
   let root = try #require(controller.window?.contentView)
   for (label, titles) in [
-    ("Menu bar layout", ["Separate", "One"])
+    ("Menu bar layout", ["Separate", "One", "Rotate"])
   ] {
     let control = try layoutControl(root, label)
     #expect(

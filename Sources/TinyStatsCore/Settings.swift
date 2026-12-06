@@ -83,6 +83,9 @@ public struct Settings: Codable, Equatable, Sendable {
   public var theme: AppTheme = .system
   public var interval: Double = 2
   public var separateItems = true
+  /// Saved Rotate choice. nil keeps `separateItems` authoritative (Separate/One), so no
+  /// existing profile is migrated into Rotate and downgrade builds ignore the key.
+  public var menuBarLayout: MenuBarLayoutKind? = nil
   public var menuBarWeight: MenuBarWeight = .regular
   public var readouts: [Module] = [.cpu, .memory, .network]
   public var networkInterface = "auto"
@@ -118,7 +121,8 @@ public struct Settings: Codable, Equatable, Sendable {
   public var appearances: [String: MenuBarAppearance] = [:]
   public init() {}
   private enum CodingKeys: String, CodingKey {
-    case persistHistory, theme, interval, separateItems, menuBarWeight, readouts, networkInterface,
+    case persistHistory, theme, interval, separateItems, menuBarLayout, menuBarWeight,
+      readouts, networkInterface,
       networkTrafficGrouping, networkTrafficRevision, fahrenheit,
       batteryMenu,
       clockMenu,
@@ -139,6 +143,12 @@ public struct Settings: Codable, Equatable, Sendable {
     theme = (try? container.decode(AppTheme.self, forKey: .theme)) ?? .system
     interval = (try? container.decode(Double.self, forKey: .interval)) ?? fallback.interval
     separateItems = (try? container.decode(Bool.self, forKey: .separateItems)) ?? true
+    // A missing or malformed Rotate value falls back to the saved Separate/One choice.
+    // Only Rotate is stored here: a damaged or newer "separate"/"one" must never override
+    // the authoritative `separateItems` value.
+    menuBarLayout =
+      (try? container.decode(MenuBarLayoutKind.self, forKey: .menuBarLayout))
+      .flatMap { $0 == .rotate ? $0 : nil }
     menuBarWeight = (try? container.decode(MenuBarWeight.self, forKey: .menuBarWeight)) ?? .regular
     // Obsolete menuBarSpacing is intentionally an unknown key: all layouts are compact.
     // Keep every recognized choice in order, even if a future/damaged entry is present.
@@ -240,6 +250,23 @@ public struct Settings: Codable, Equatable, Sendable {
     var intValue: Int? { nil }
     init?(stringValue: String) { self.stringValue = stringValue }
     init?(intValue: Int) { return nil }
+  }
+  /// The effective menu-bar layout. Rotate persists independently of `separateItems`;
+  /// Separate and One keep writing the legacy key so its saved meaning never changes.
+  public var layout: MenuBarLayoutKind {
+    get { menuBarLayout ?? (separateItems ? .separate : .one) }
+    set {
+      switch newValue {
+      case .separate:
+        separateItems = true
+        menuBarLayout = nil
+      case .one:
+        separateItems = false
+        menuBarLayout = nil
+      case .rotate:
+        menuBarLayout = .rotate
+      }
+    }
   }
   public var needsMenuBarHistory: Bool {
     readouts.contains {
