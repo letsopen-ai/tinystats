@@ -25,6 +25,33 @@ The harness creates an isolated, local-only preferences suite (stacked CPU/memor
 
 Run `python3 scripts/benchmark-app.py --help` for other workloads (menu bar styles, History, Weather, clocks, rules and more). For meaningful numbers, keep the bundle fixed, avoid other builds or tests during the run, and do not interact with the app while sampling.
 
+## Rotate vs One menu-bar workload
+
+This compares the Rotate layout (one status item that moves through the readouts about every 4 s, pre-rendering 13–15 frames on the main thread for each cut) with the One layout (the same readouts side by side in one status item). Quit any running TinyStats first, build once, then measure both with the same bundle:
+
+```sh
+scripts/build-app.sh --universal
+python3 scripts/benchmark-app.py --menubar-rotate --warmup 15 --duration 60 --output build/menubar-rotate.json
+python3 scripts/benchmark-app.py --menubar-one --warmup 15 --duration 60 --output build/menubar-one.json
+```
+
+Both flags seed CPU, GPU, Memory, Disks, Network, Sensors, Battery and Time with the default stacked style, standard size and regular weight. The seeded settings differ only in `menuBarLayout: "rotate"`. Weather stays off. Both are closed-popover workloads, so they cannot be combined with window or Settings workloads, or with `--menubar-mixed`, `--battery-formats`, `--clock-formats` or `--clock-graphics`.
+
+In the two JSON files, first check that `menubar_layout` is `rotate` and `one` respectively and that `executable_sha256` matches. Then compare:
+
+- `cpu_percent_one_core`
+- `idle_wakeups_per_second`
+- `footprint_mib_after` and `footprint_mib_peak` (also `rss_mib_median` and `rss_mib_peak`)
+
+Caveats:
+
+- The harness uses isolated preferences. One run of each on one machine is indicative only; repeat and alternate the order before reading much into a small difference.
+- Do not interact with the Mac during a run. A pointer resting over the status item, or an open summary, pauses rotation.
+- Keep the status item visible (not hidden by a crowded menu bar or the notch) and the display awake. The harness does not verify either, or that any cut happened.
+- Turn Reduce Motion off yourself before measuring cut cost: with it on, Rotate switches readouts without cut frames. Use the same power source and Low Power Mode setting for both runs.
+- Rotate skips readouts that have no reading, such as Battery on a desktop Mac.
+- Do not compare process CPU with figures from before 0.29.0 (see the erratum below).
+
 ## Recent observations
 
 Single Release runs on an Apple M4 Mac (arm64), 0.35.x builds, with eight mixed menu bar readouts at a 2-second cadence, History saving on with a fresh store, and online features off:

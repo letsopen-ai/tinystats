@@ -129,6 +129,21 @@ def presentation_result(presentation, kind):
         result[name + "_opening_verified"] = presentation.was_shown if active else None
     return result
 
+# Shared by --menubar-mixed, --menubar-rotate and --menubar-one.
+MENUBAR_READOUTS = ["cpu", "gpu", "memory", "disks", "network", "sensors", "battery", "clock"]
+
+def menubar_layout(args):
+    """The requested layout comparison workload, or None when neither flag was given."""
+    return "rotate" if args.menubar_rotate else "one" if args.menubar_one else None
+
+def menubar_layout_settings(layout):
+    # Styles, sizes and weight stay unset so both layouts use the app's defaults. Only Rotate
+    # is saved as menuBarLayout; One is separateItems=false with that key absent.
+    settings = dict(readouts=list(MENUBAR_READOUTS), separateItems=False)
+    if layout == "rotate":
+        settings["menuBarLayout"] = "rotate"
+    return settings
+
 def checkpoint_bytes(path):
     # An explicit fixture or our disposable store; bound the actual read even if a file grows.
     with path.open("rb") as source:
@@ -246,6 +261,8 @@ def main():
     parser.add_argument("--after-close", action="store_true", help="Launch the preview; close it manually during warm-up to measure retained memory")
     parser.add_argument("--rules", action="store_true", help="Evaluate 32 enabled, non-firing rules in an isolated preferences suite")
     parser.add_argument("--menubar-mixed", action="store_true", help="Exercise eight readouts with mixed graph, gauge, battery and text styles")
+    parser.add_argument("--menubar-rotate", action="store_true", help="Rotate layout: one status item rotating through eight default-style readouts; closed-popover workload only")
+    parser.add_argument("--menubar-one", action="store_true", help="One layout: the same eight default-style readouts in one shared status item, for comparison with --menubar-rotate")
     parser.add_argument("--calendar-events", action="store_true", help="Enable the agenda in isolated preferences without requesting Calendar permission")
     parser.add_argument("--calendar-first-weekday", type=int, choices=range(1, 8), help="Override the Time calendar week start: Sunday=1 through Saturday=7")
     parser.add_argument("--battery-formats", action="store_true", help="Seed battery state presets; manually open Battery formats and choose Example On battery during Settings warm-up")
@@ -265,6 +282,13 @@ def main():
         parser.error("--weather-example requires --weather")
     if not math.isfinite(args.duration) or not math.isfinite(args.warmup) or args.duration < 10 or args.warmup < 0:
         parser.error("Use finite duration >=10 and warmup >=0")
+    if args.menubar_rotate and args.menubar_one:
+        parser.error("Choose --menubar-rotate or --menubar-one")
+    layout = menubar_layout(args)
+    if layout and (args.menubar_mixed or args.battery_formats or args.clock_formats or args.clock_graphics):
+        parser.error("--menubar-rotate/--menubar-one cannot be combined with another menu bar readout workload")
+    if layout and (args.preview or args.popover or args.after_close or args.history or args.settings or args.settings_general):
+        parser.error("--menubar-rotate/--menubar-one are closed-popover workloads")
     if args.seed_history and not args.persist_history:
         parser.error("--seed-history requires --persist-history")
     if args.history and (args.preview or args.popover or args.settings or args.settings_general):
@@ -299,7 +323,7 @@ def main():
         parser.error("--settings is a separate workload from detail preview/after-close")
     if args.rules and args.duration + args.warmup >= 86400:
         parser.error("Rule workload duration must be less than one day")
-    app = pathlib.Path(args.app).resolve()
+    app =pathlib.Path(args.app).resolve()
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     executable_hash = hashlib.sha256((app / "Contents/MacOS/TinyStats").read_bytes()).hexdigest()
     command = [str(app / "Contents/MacOS/TinyStats")]
@@ -340,9 +364,11 @@ def main():
             metrics = ["cpuUsage", "gpuUsage", "memoryUsage", "memoryPressure", "volumeUsage", "diskRead", "diskWrite", "download", "upload", "interfaceState", "sensor", "batteryLevel", "batteryPower", "powerSource", "thermalState", "storageHealth"]
             settings.update(alerts=True, rules=[dict(id=f"benchmark-{i}", metric=metrics[i % len(metrics)], threshold=0, hold=86400, enabled=True) for i in range(32)])
         if args.menubar_mixed:
-            settings.update(readouts=["cpu", "gpu", "memory", "disks", "network", "sensors", "battery", "clock"],
+            settings.update(readouts=list(MENUBAR_READOUTS),
                 styles=dict(cpu="historyValue", gpu="ring", memory="horizontal", disks="pie", network="historyValue", sensors="stacked", battery="battery", clock="value"),
-                appearances={module: dict(size="large", color="blue") for module in ["cpu", "gpu", "memory", "disks", "network", "sensors", "battery", "clock"]})
+                appearances={module: dict(size="large", color="blue") for module in MENUBAR_READOUTS})
+        if layout:
+            settings.update(menubar_layout_settings(layout))
         if args.battery_formats:
             settings.update(readouts=["cpu", "memory", "network", "battery"], batteryMenu=dict(format="percentAndTime", customizeStates=True))
         if args.calendar_events:
@@ -413,7 +439,8 @@ def main():
             history_seed=history_seed,
             history_checkpoint_before=checkpoint_before, history_checkpoint_after=checkpoint_after,
             history_persistence=args.persist_history, history_file_bytes=(history_path / "history-v1.bin").stat().st_size if (history_path / "history-v1.bin").is_file() else 0,
-            mode=mode, preferences=("eight mixed-style readouts, large font, automatic graphic colors, 2s cadence" if args.menubar_mixed else "isolated local-only baseline, stacked CPU/memory/network, 2s cadence") + (", 32 enabled rules, 24h hold prevents notifications" if args.rules else "") + (", calendar events enabled, permission never requested" if args.calendar_events else "") + (", Apple HTTPS + ipify IPv4/IPv6 checks explicitly enabled" if args.internet_checks else "") + (f", MET Norway weather explicitly enabled for {weather_name} ({weather_lat:.3f}, {weather_lon:.3f})" if args.weather else "") + (", six named world clocks" if args.world_clock_labels or args.world_clock_seconds else "") + (", custom world-clock seconds and relative offsets" if args.world_clock_seconds else "") + (", six custom two-line clocks with seconds" if args.clock_formats else "") + (", six mixed graphical two-line clocks with seconds" if args.clock_graphics else "") + (", Battery readout and per-state presets; manually opened Battery formats with explicit On battery example" if args.battery_formats else "") + (", all Settings windows closed during warm-up" if args.after_settings_close else ""),
+            menubar_layout=layout,
+            mode=mode, preferences=(f"{layout} layout, eight default stacked readouts, standard size, regular weight, 2s cadence" if layout else "eight mixed-style readouts, large font, automatic graphic colors, 2s cadence" if args.menubar_mixed else "isolated local-only baseline, stacked CPU/memory/network, 2s cadence") + (", 32 enabled rules, 24h hold prevents notifications" if args.rules else "") + (", calendar events enabled, permission never requested" if args.calendar_events else "") + (", Apple HTTPS + ipify IPv4/IPv6 checks explicitly enabled" if args.internet_checks else "") + (f", MET Norway weather explicitly enabled for {weather_name} ({weather_lat:.3f}, {weather_lon:.3f})" if args.weather else "") + (", six named world clocks" if args.world_clock_labels or args.world_clock_seconds else "") + (", custom world-clock seconds and relative offsets" if args.world_clock_seconds else "") + (", six custom two-line clocks with seconds" if args.clock_formats else "") + (", six mixed graphical two-line clocks with seconds" if args.clock_graphics else "") + (", Battery readout and per-state presets; manually opened Battery formats with explicit On battery example" if args.battery_formats else "") + (", all Settings windows closed during warm-up" if args.after_settings_close else ""),
             detail_module=(args.module or ("cpu" if args.history else "overview")) if args.preview or args.popover or args.after_close or args.history else None,
             presentation="session-history" if args.history else "status-popover" if args.popover else "preview-window" if args.preview or args.after_close else "settings" if args.settings or args.settings_general else "none",
             history_range="10 minutes" if args.history else None,
