@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.39.1](https://github.com/letsopen-ai/tinystats/compare/v0.39.0...v0.39.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **onboarding:** give the Welcome window a transparent full-size title bar ([#53](https://github.com/letsopen-ai/tinystats/issues/53)) ([23726bf](https://github.com/letsopen-ai/tinystats/commit/23726bfdc5ec3a069939c757767cf4a30657f112))
+
 # [0.39.0](https://github.com/letsopen-ai/tinystats/compare/v0.38.0...v0.39.0) (2026-12-08)
 
 
