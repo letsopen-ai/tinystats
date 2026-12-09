@@ -21,6 +21,8 @@ CPU/Memory/Network app grouping retains the existing bounded sampling and persis
 
 ## Signed binary release checklist
 
+Record per-host results and the manual Rotate checks with the [cross-host validation checklist](VALIDATION-CHECKLIST.md).
+
 - [x] Developer ID signing completes unattended and notarization credentials are configured.
 - [x] Build with `TINYSTATS_SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh --universal`, submit the ZIP with `xcrun notarytool submit build/TinyStats.zip --keychain-profile <profile> --wait`, staple the app (`xcrun stapler staple build/TinyStats.app`), repackage, and confirm with `spctl --assess --type execute -vv build/TinyStats.app`.
 - [x] `scripts/verify-local.sh` passes on the final native inputs on the maintainer Mac before merge; the hosted release job also runs `swift test` before signing.
