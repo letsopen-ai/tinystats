@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.39.0](https://github.com/letsopen-ai/tinystats/compare/v0.38.0...v0.39.0) (2026-12-08)
+
+
+### Features
+
+* **menu-bar:** add a Rotate layout with the single-slot rotation design ([#45](https://github.com/letsopen-ai/tinystats/issues/45)) ([82a2373](https://github.com/letsopen-ai/tinystats/commit/82a2373d08535b8d04c378e4406b133e86446eb7))
+
 All notable changes to TinyStats. Versions marked "preview" were development builds and were not published as binaries.
 
 ## 0.38.0 — 2026-12-06
