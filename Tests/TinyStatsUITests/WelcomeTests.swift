@@ -1058,3 +1058,101 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   #expect(!settings.separateItems)
   #expect(reopenedPreview.renderers.count == 1)
 }
+
+// MARK: - Window chrome (TIN-8)
+
+@MainActor private func welcomeEnvironment(_ treatment: GlassSurface.Treatment)
+  -> GlassSurface.Environment
+{
+  .init(
+    supportsGlass: treatment != .legacy, reduceTransparency: treatment == .solid,
+    increaseContrast: false)
+}
+
+/// The theme-frame subview that hosts the traffic lights (the title bar container).
+@MainActor private func welcomeTitlebarContainer(_ window: NSWindow) -> NSView? {
+  guard let frame = window.contentView?.superview,
+    let close = window.standardWindowButton(.closeButton)
+  else { return nil }
+  return frame.subviews.first { close.isDescendant(of: $0) }
+}
+
+@MainActor private func expectTitlebarAboveContent(_ window: NSWindow) throws {
+  let content = try #require(window.contentView)
+  let frame = try #require(content.superview)
+  let container = try #require(welcomeTitlebarContainer(window))
+  let titlebarIndex = try #require(frame.subviews.firstIndex { $0 === container })
+  let contentIndex = try #require(frame.subviews.firstIndex { $0 === content })
+  #expect(titlebarIndex > contentIndex)
+}
+
+@Test @MainActor func welcomeWindowUsesFullSizeContentWithTransparentTitleBarForEveryTreatment()
+  throws
+{
+  _ = NSApplication.shared
+  for treatment in [GlassSurface.Treatment.glass, .solid, .legacy] {
+    let controller = WelcomeController(
+      settings: { Settings() }, glassEnvironment: { welcomeEnvironment(treatment) })
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    #expect(window.styleMask.contains(.fullSizeContentView))
+    #expect(window.titlebarAppearsTransparent)
+    #expect(window.titlebarSeparatorStyle == .none)
+    #expect(window.titleVisibility == .visible)
+    #expect(window.title == "Welcome to TinyStats")
+    #expect(window.frame.size == NSSize(width: 720, height: 662))
+    #expect(window.contentLayoutRect.size == NSSize(width: 720, height: 630))
+    let content = try #require(window.contentView)
+    #expect(content.frame == content.superview?.bounds)
+    #expect(window.isOpaque == (treatment != .glass))
+    #expect(window.backgroundColor == (treatment == .glass ? .clear : .windowBackgroundColor))
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeTitleBarStaysAboveContentAfterTreatmentToggles() throws {
+  _ = NSApplication.shared
+  var environment = welcomeEnvironment(.glass)
+  let controller = WelcomeController(settings: { Settings() }, glassEnvironment: { environment })
+  defer { controller.close() }
+  let window = try #require(controller.window)
+  window.orderFrontRegardless()
+  defer { window.orderOut(nil) }
+  let root = try #require(window.contentView as? WelcomeBackgroundView)
+  try expectTitlebarAboveContent(window)
+  for treatment in [GlassSurface.Treatment.solid, .glass, .legacy, .glass] {
+    environment = welcomeEnvironment(treatment)
+    root.systemStyleDidChange()
+    #expect(window.isOpaque == (treatment != .glass))
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeGlassPanelIsFlushWhileOtherPanelsKeepTheirRadius() throws {
+  guard #available(macOS 26, *) else { return }
+  let environment = { welcomeEnvironment(.glass) }
+  let controller = WelcomeController(settings: { Settings() }, glassEnvironment: environment)
+  defer { controller.close() }
+  let root = try #require(controller.window?.contentView)
+  let surface = try #require(welcomeViews(root).compactMap { $0 as? GlassSurface }.first)
+  let welcomeGlass = try #require(surface.subviews.first as? NSGlassEffectView)
+  #expect(welcomeGlass.cornerRadius == 0)
+  let other = GlassSurface(role: .panel, environment: environment)
+  #expect((other.subviews.first as? NSGlassEffectView)?.cornerRadius == SystemStyle.Radius.platter)
+}
+
+@Test @MainActor func welcomeContentStaysBelowTheTitleBarOnEveryStep() throws {
+  _ = NSApplication.shared
+  for step in 0..<5 {
+    let controller = WelcomeController(settings: { Settings() }, initialStep: step)
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    let root = try #require(window.contentView)
+    root.layoutSubtreeIfNeeded()
+    let limit = window.contentLayoutRect.maxY
+    for view in root.subviews where !view.isHidden && !(view is GlassSurface) {
+      let top = view.convert(view.bounds, to: nil).maxY
+      #expect(top <= limit + 0.5, "step \(step + 1): \(type(of: view)) top \(top) > \(limit)")
+    }
+  }
+}

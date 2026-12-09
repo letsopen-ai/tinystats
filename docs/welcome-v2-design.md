@@ -112,8 +112,9 @@ All coordinates are in the fixed **720×630** content view. "top" is measured do
 
 These are unchanged from round 3 and apply to every stage, card and chip:
 
-- **macOS 26+, default:** one window-wide `GlassSurface`. Window `isOpaque = false`. Stages and cards use `cardFill(onGlass: true)` (translucent neutral). Secondary ink is `glassSecondaryLabel`.
-- **macOS 14–25:** previous semantic window background; `platterFill` cards.
+- **macOS 26+, default:** one window-wide `GlassSurface` with a 0pt panel corner radius, flush with the window (the window server's own rounding is the only outline; a 12pt radius reads as an inset card). Window `isOpaque = false`, `backgroundColor = .clear`. Stages and cards use `cardFill(onGlass: true)` (translucent neutral). Secondary ink is `glassSecondaryLabel`.
+- **Window chrome (all treatments):** `.fullSizeContentView`, a transparent title bar (`titlebarAppearsTransparent`) with `titlebarSeparatorStyle = .none`, and the system title left visible. The outer window stays 720×662 with a 720×630 `contentLayoutRect`; the glass therefore extends behind the 32pt title bar, like the main window. Absolute frames are bottom-origin and unchanged; the flowing body is pinned to `contentLayoutGuide.topAnchor`. Window opacity and background are configured **before** the content view is installed, and `WelcomeBackgroundView` writes them only on change: setting `backgroundColor` during `setContentView` re-installs the title bar container beneath the content view on macOS 26/27, hiding the title and traffic lights under full-size content.
+- **macOS 14–25:** previous semantic window background (opaque window; the root view fills `windowBackgroundColor` under the transparent title bar); `platterFill` cards.
 - **Reduce Transparency / Increase Contrast:** `.solid` → `controlBackgroundColor` cards, full-strength `separatorColor` hairlines.
 - **New in v2:** the popover and context-menu *sketches* on Ready, and the "lens" outline, draw with `windowBackgroundColor` (sketch fill) and `separatorColor` (outline). The sketches get a 0.14 black shadow, 8pt y-offset and 24 blur, **only when not `.solid`**. They are never glass. One glass layer remains the rule.
 - Candy (`SystemStyle.moduleAccent`) is used **only** on module glyphs, module chart series and module icons inside sketches. Everything else is neutral or system accent.

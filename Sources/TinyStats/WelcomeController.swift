@@ -97,11 +97,19 @@ enum WelcomePresentation {
     currentUpdates = updates
     step = min(4, max(0, initialStep))
     let window = WelcomeWindow(
-      contentRect: .init(x: 0, y: 0, width: 720, height: 630),
-      styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+      contentRect: .init(x: 0, y: 0, width: 720, height: 662),
+      styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+      backing: .buffered, defer: false)
     window.title = "Welcome to TinyStats"
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    // Configure opacity before the content view is installed: writing backgroundColor during
+    // setContentView re-installs the title bar container beneath the content on macOS 26/27.
+    let glass = glassEnvironment().treatment == .glass
+    window.isOpaque = !glass
+    window.backgroundColor = glass ? .clear : .windowBackgroundColor
     window.contentView = WelcomeBackgroundView(
-      frame: window.contentLayoutRect, environment: glassEnvironment)
+      frame: NSRect(origin: .zero, size: window.frame.size), environment: glassEnvironment)
     window.isReleasedWhenClosed = false
     super.init(window: window)
     window.delegate = self
@@ -122,7 +130,9 @@ enum WelcomePresentation {
     body.spacing = 16
     body.translatesAutoresizingMaskIntoConstraints = false
     root.addSubview(body)
-    bodyTop = body.topAnchor.constraint(equalTo: root.topAnchor, constant: 80)
+    // Full-size content: keep the layout below the title bar identical to the standard layout.
+    let topGuide = (window.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? root.topAnchor
+    bodyTop = body.topAnchor.constraint(equalTo: topGuide, constant: 80)
     bodyBottom = body.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -104)
     NSLayoutConstraint.activate([
       body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),

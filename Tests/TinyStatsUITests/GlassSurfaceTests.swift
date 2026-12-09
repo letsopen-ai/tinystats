@@ -147,3 +147,18 @@ import Testing
   detail.isPopoverPresentation = false
   #expect(surfaces.first { $0.role == .sidebar }?.isHiddenOrHasHiddenAncestor == false)
 }
+
+@Test @MainActor func glassPanelCornerRadiusDefaultsToPlatterAndOnlyAffectsPanels() throws {
+  guard #available(macOS 26, *) else { return }
+  let environment = {
+    GlassSurface.Environment(
+      supportsGlass: true, reduceTransparency: false, increaseContrast: false)
+  }
+  func radius(_ surface: GlassSurface) -> CGFloat? {
+    (surface.subviews.first as? NSGlassEffectView)?.cornerRadius
+  }
+  #expect(
+    radius(GlassSurface(role: .panel, environment: environment)) == SystemStyle.Radius.platter)
+  #expect(radius(GlassSurface(role: .panel, environment: environment, panelCornerRadius: 0)) == 0)
+  #expect(radius(GlassSurface(role: .sidebar, environment: environment, panelCornerRadius: 9)) == 0)
+}
