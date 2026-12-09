@@ -602,9 +602,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
       if let path = ProcessInfo.processInfo.environment["TINYSTATS_SYSTEM_RENDER_PATH"] {
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+        let crop = NSRect(x: 0, y: 0, width: 720, height: 630)  // drop the title bar band
+        let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: crop))
         root.effectiveAppearance.performAsCurrentDrawingAppearance {
-          root.cacheDisplay(in: root.bounds, to: bitmap)
+          root.cacheDisplay(in: crop, to: bitmap)
         }
         try #require(bitmap.representation(using: .png, properties: [:])).write(
           to: directory.appendingPathComponent(
@@ -770,9 +771,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
       else { continue }
       let directory = URL(fileURLWithPath: path, isDirectory: true)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+      let crop = NSRect(x: 0, y: 0, width: 720, height: 630)  // drop the title bar band
+      let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: crop))
       root.effectiveAppearance.performAsCurrentDrawingAppearance {
-        root.cacheDisplay(in: root.bounds, to: bitmap)
+        root.cacheDisplay(in: crop, to: bitmap)
       }
       try #require(bitmap.representation(using: .png, properties: [:])).write(
         to: directory.appendingPathComponent("welcome-step-1-greet-solid-\(theme.rawValue).png"))
@@ -1100,8 +1102,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     #expect(window.titlebarSeparatorStyle == .none)
     #expect(window.titleVisibility == .visible)
     #expect(window.title == "Welcome to TinyStats")
-    #expect(window.frame.size == NSSize(width: 720, height: 662))
     #expect(window.contentLayoutRect.size == NSSize(width: 720, height: 630))
+    #expect(window.frame.width == 720)
+    #expect(window.frame.height > 630)
+    #expect(window.contentView?.frame.size == window.frame.size)
     let content = try #require(window.contentView)
     #expect(content.frame == content.superview?.bounds)
     #expect(window.isOpaque == (treatment != .glass))
@@ -1150,9 +1154,38 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     let root = try #require(window.contentView)
     root.layoutSubtreeIfNeeded()
     let limit = window.contentLayoutRect.maxY
+    let body = try #require(root.subviews.first { $0 is NSStackView })
+    #expect(
+      abs(body.convert(body.bounds, to: nil).maxY - (limit - (step == 0 ? 249 : 80))) < 0.5,
+      "step \(step + 1): body top is not pinned below the title bar")
     for view in root.subviews where !view.isHidden && !(view is GlassSurface) {
       let top = view.convert(view.bounds, to: nil).maxY
       #expect(top <= limit + 0.5, "step \(step + 1): \(type(of: view)) top \(top) > \(limit)")
     }
+  }
+}
+
+@Test @MainActor func welcomeBodyLayoutSurvivesReparentingTheRoot() throws {
+  _ = NSApplication.shared
+  for step in 0..<5 {
+    let controller = WelcomeController(settings: { Settings() }, initialStep: step)
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    let root = try #require(window.contentView)
+    root.layoutSubtreeIfNeeded()
+    let body = try #require(root.subviews.first { $0 is NSStackView })
+    let before = body.frame
+    window.contentView = nil
+    let host = NSWindow(
+      contentRect: .init(x: 0, y: 0, width: 720, height: root.frame.height),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = root
+    root.layoutSubtreeIfNeeded()
+    #expect(!body.hasAmbiguousLayout, "step \(step + 1)")
+    #expect(body.frame == before, "step \(step + 1): \(body.frame) != \(before)")
+    #expect(body.frame.height > 0)
+    host.contentView = nil
+    host.close()
   }
 }

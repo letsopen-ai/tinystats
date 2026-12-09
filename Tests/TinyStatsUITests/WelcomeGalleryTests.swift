@@ -63,11 +63,19 @@ import TinyStatsCore
       defer { controller.close() }
       let root = try #require(controller.window?.contentView)
       controller.window?.contentView = nil
-      root.frame = .init(x: 40, y: 40, width: 720, height: 630)
+      // Keep the title bar band in the root so the root-relative layout is unchanged; the
+      // capture below crops that band away, so the PNGs stay 720×630.
+      root.frame = .init(x: 40, y: 40, width: 720, height: 630 + controller.titleBarInset)
       root.appearance = theme.nativeAppearance
       backdrop.addSubview(root)
       defer { root.removeFromSuperview() }
       root.layoutSubtreeIfNeeded()
+      let reparentedBody = try #require(
+        root.subviews.first { $0 is NSStackView })
+      #expect(!reparentedBody.hasAmbiguousLayout, "step \(step + 1): body layout ambiguous")
+      #expect(
+        abs(reparentedBody.frame.maxY - (630 - (step == 0 ? 249 : 80))) < 0.5,
+        "step \(step + 1): body top moved after reparenting")
       if NSApp.activationPolicy() == .prohibited { _ = NSApp.setActivationPolicy(.accessory) }
       gallery.orderFrontRegardless()
       gallery.displayIfNeeded()
