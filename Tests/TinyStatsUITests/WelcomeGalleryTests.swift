@@ -74,7 +74,7 @@ import TinyStatsCore
         root.subviews.first { $0 is NSStackView })
       #expect(!reparentedBody.hasAmbiguousLayout, "step \(step + 1): body layout ambiguous")
       #expect(
-        abs(reparentedBody.frame.maxY - (630 - (step == 0 ? 249 : 80))) < 0.5,
+        abs(reparentedBody.frame.maxY - (630 - WelcomeController.bodyTopOffset(step: step))) < 0.5,
         "step \(step + 1): body top moved after reparenting")
       if NSApp.activationPolicy() == .prohibited { _ = NSApp.setActivationPolicy(.accessory) }
       gallery.orderFrontRegardless()

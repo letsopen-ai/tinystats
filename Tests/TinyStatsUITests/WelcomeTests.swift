@@ -1100,7 +1100,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     #expect(window.styleMask.contains(.fullSizeContentView))
     #expect(window.titlebarAppearsTransparent)
     #expect(window.titlebarSeparatorStyle == .none)
-    #expect(window.titleVisibility == .visible)
+    #expect(window.titleVisibility == .hidden)
     #expect(window.title == "Welcome to TinyStats")
     #expect(window.contentLayoutRect.size == NSSize(width: 720, height: 630))
     #expect(window.frame.width == 720)
@@ -1110,6 +1110,27 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     #expect(content.frame == content.superview?.bounds)
     #expect(window.isOpaque == (treatment != .glass))
     #expect(window.backgroundColor == (treatment == .glass ? .clear : .windowBackgroundColor))
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeHiddenTitleKeepsTitleBarMetricsAndZOrder() throws {
+  _ = NSApplication.shared
+  for treatment in [GlassSurface.Treatment.glass, .solid, .legacy] {
+    let controller = WelcomeController(
+      settings: { Settings() }, glassEnvironment: { welcomeEnvironment(treatment) })
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    #expect(window.titleVisibility == .hidden)
+    #expect(window.title == "Welcome to TinyStats")
+    let hidden = (window.frame, window.contentLayoutRect, controller.titleBarInset)
+    window.titleVisibility = .visible
+    #expect(window.frame == hidden.0)
+    #expect(window.contentLayoutRect == hidden.1)
+    let rootHeight = try #require(window.contentView).bounds.height
+    #expect(window.contentLayoutRect.height == rootHeight - controller.titleBarInset)
+    try expectTitlebarAboveContent(window)
+    window.titleVisibility = .hidden
     try expectTitlebarAboveContent(window)
   }
 }
@@ -1156,7 +1177,9 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     let limit = window.contentLayoutRect.maxY
     let body = try #require(root.subviews.first { $0 is NSStackView })
     #expect(
-      abs(body.convert(body.bounds, to: nil).maxY - (limit - (step == 0 ? 249 : 80))) < 0.5,
+      abs(
+        body.convert(body.bounds, to: nil).maxY
+          - (limit - WelcomeController.bodyTopOffset(step: step))) < 0.5,
       "step \(step + 1): body top is not pinned below the title bar")
     for view in root.subviews where !view.isHidden && !(view is GlassSurface) {
       let top = view.convert(view.bounds, to: nil).maxY

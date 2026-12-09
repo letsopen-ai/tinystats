@@ -67,7 +67,8 @@ enum WelcomePresentation {
   private let progress = WelcomeProgressDots()
   private let body = NSStackView()
   private var bodyTop: NSLayoutConstraint!
-  /// Height of the system title bar band above the 720×630 content rect.
+  /// Height of the system title bar band above the 720×630 content rect. A one-time snapshot taken
+  /// at init: it assumes the fixed-size, non-fullscreen Welcome window and is not re-measured.
   private(set) var titleBarInset: CGFloat = 0
   private var bodyBottom: NSLayoutConstraint!
   private let back = NSButton(title: "Back", target: nil, action: nil)
@@ -89,6 +90,9 @@ enum WelcomePresentation {
   ]
   private let presetSelector = MenuBarLayoutIcons.control()
 
+  /// Distance from the 720×630 content rect's top edge to the flowing body on a step.
+  static func bodyTopOffset(step: Int) -> CGFloat { step == 0 ? 249 : 80 }
+
   init(
     settings: @escaping () -> Settings, initialStep: Int = 0,
     updates: @escaping () -> UpdatePresentation = { UpdatePresentation() },
@@ -108,7 +112,10 @@ enum WelcomePresentation {
       contentRect: .init(origin: .zero, size: outer.size),
       styleMask: standard.union(.fullSizeContentView),
       backing: .buffered, defer: false)
+    // Keep the title for Mission Control, the Window menu and accessibility, but hide the text
+    // like the main window does; step 1 shows the in-content greeting instead.
     window.title = "Welcome to TinyStats"
+    window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.titlebarSeparatorStyle = .none
     // Configure opacity before the content view is installed: writing backgroundColor during
@@ -141,7 +148,8 @@ enum WelcomePresentation {
     // Full-size content: keep the layout below the title bar identical to the standard layout.
     // Root-relative (not contentLayoutGuide) so it survives the root being reparented.
     titleBarInset = max(0, root.bounds.height - window.contentLayoutRect.height)
-    bodyTop = body.topAnchor.constraint(equalTo: root.topAnchor, constant: 80 + titleBarInset)
+    bodyTop = body.topAnchor.constraint(
+      equalTo: root.topAnchor, constant: Self.bodyTopOffset(step: step) + titleBarInset)
     bodyBottom = body.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -104)
     NSLayoutConstraint.activate([
       body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),
@@ -203,7 +211,7 @@ enum WelcomePresentation {
     menuStage = nil
     onlineStage = nil
     alertsCard = nil
-    bodyTop.constant = (step == 0 ? 249 : 80) + titleBarInset
+    bodyTop.constant = Self.bodyTopOffset(step: step) + titleBarInset
     bodyBottom.constant = step == 0 ? -145 : -104
     icon.isHidden = step != 0
     greeting.isHidden = step != 0
