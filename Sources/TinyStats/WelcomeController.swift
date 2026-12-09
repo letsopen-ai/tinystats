@@ -67,6 +67,9 @@ enum WelcomePresentation {
   private let progress = WelcomeProgressDots()
   private let body = NSStackView()
   private var bodyTop: NSLayoutConstraint!
+  /// Height of the system title bar band above the 720×630 content rect. A one-time snapshot taken
+  /// at init: it assumes the fixed-size, non-fullscreen Welcome window and is not re-measured.
+  private(set) var titleBarInset: CGFloat = 0
   private var bodyBottom: NSLayoutConstraint!
   private let back = NSButton(title: "Back", target: nil, action: nil)
   private let next = NSButton(title: "Next", target: nil, action: nil)
@@ -87,6 +90,9 @@ enum WelcomePresentation {
   ]
   private let presetSelector = MenuBarLayoutIcons.control()
 
+  /// Distance from the 720×630 content rect's top edge to the flowing body on a step.
+  static func bodyTopOffset(step: Int) -> CGFloat { step == 0 ? 249 : 80 }
+
   init(
     settings: @escaping () -> Settings, initialStep: Int = 0,
     updates: @escaping () -> UpdatePresentation = { UpdatePresentation() },
@@ -96,12 +102,29 @@ enum WelcomePresentation {
     currentSettings = settings
     currentUpdates = updates
     step = min(4, max(0, initialStep))
+    // Size the outer frame from the 720×630 content rect of the standard titled window, then
+    // build the full-size-content window at exactly that frame, so contentLayoutRect stays
+    // 720×630 whatever the system title bar height is; the glass extends behind the title bar.
+    let standard: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+    let outer = NSWindow.frameRect(
+      forContentRect: .init(x: 0, y: 0, width: 720, height: 630), styleMask: standard)
     let window = WelcomeWindow(
-      contentRect: .init(x: 0, y: 0, width: 720, height: 630),
-      styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+      contentRect: .init(origin: .zero, size: outer.size),
+      styleMask: standard.union(.fullSizeContentView),
+      backing: .buffered, defer: false)
+    // Keep the title for Mission Control, the Window menu and accessibility, but hide the text
+    // like the main window does; step 1 shows the in-content greeting instead.
     window.title = "Welcome to TinyStats"
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    // Configure opacity before the content view is installed: writing backgroundColor during
+    // setContentView re-installs the title bar container beneath the content on macOS 26/27.
+    let glass = glassEnvironment().treatment == .glass
+    window.isOpaque = !glass
+    window.backgroundColor = glass ? .clear : .windowBackgroundColor
     window.contentView = WelcomeBackgroundView(
-      frame: window.contentLayoutRect, environment: glassEnvironment)
+      frame: NSRect(origin: .zero, size: window.frame.size), environment: glassEnvironment)
     window.isReleasedWhenClosed = false
     super.init(window: window)
     window.delegate = self
@@ -122,7 +145,11 @@ enum WelcomePresentation {
     body.spacing = 16
     body.translatesAutoresizingMaskIntoConstraints = false
     root.addSubview(body)
-    bodyTop = body.topAnchor.constraint(equalTo: root.topAnchor, constant: 80)
+    // Full-size content: keep the layout below the title bar identical to the standard layout.
+    // Root-relative (not contentLayoutGuide) so it survives the root being reparented.
+    titleBarInset = max(0, root.bounds.height - window.contentLayoutRect.height)
+    bodyTop = body.topAnchor.constraint(
+      equalTo: root.topAnchor, constant: Self.bodyTopOffset(step: step) + titleBarInset)
     bodyBottom = body.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -104)
     NSLayoutConstraint.activate([
       body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),
@@ -184,7 +211,7 @@ enum WelcomePresentation {
     menuStage = nil
     onlineStage = nil
     alertsCard = nil
-    bodyTop.constant = step == 0 ? 249 : 80
+    bodyTop.constant = Self.bodyTopOffset(step: step) + titleBarInset
     bodyBottom.constant = step == 0 ? -145 : -104
     icon.isHidden = step != 0
     greeting.isHidden = step != 0

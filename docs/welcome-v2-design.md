@@ -52,7 +52,7 @@ Consequences: `--preview-onboarding-step` accepts **1…5** (out-of-range values
 
 ## 4. Shared chrome
 
-All coordinates are in the fixed **720×630** content view. "top" is measured downward from the top edge; AppKit `y = 630 − top − height`.
+All coordinates are in the fixed **720×630** content rect (`contentLayoutRect`); the content view itself is 720×(630 + title bar) and the title bar band sits above the rect. "top" is measured downward from the top edge; AppKit `y = 630 − top − height`.
 
 ```
 ┌──────────────────────────────────────────────────────────────── 720 ─┐
@@ -112,8 +112,9 @@ All coordinates are in the fixed **720×630** content view. "top" is measured do
 
 These are unchanged from round 3 and apply to every stage, card and chip:
 
-- **macOS 26+, default:** one window-wide `GlassSurface`. Window `isOpaque = false`. Stages and cards use `cardFill(onGlass: true)` (translucent neutral). Secondary ink is `glassSecondaryLabel`.
-- **macOS 14–25:** previous semantic window background; `platterFill` cards.
+- **macOS 26+, default:** one window-wide `GlassSurface` with a 0pt panel corner radius, flush with the window (the window server's own rounding is the only outline; a 12pt radius reads as an inset card). Window `isOpaque = false`, `backgroundColor = .clear`. Stages and cards use `cardFill(onGlass: true)` (translucent neutral). Secondary ink is `glassSecondaryLabel`.
+- **Window chrome (all treatments):** `.fullSizeContentView`, a transparent title bar (`titlebarAppearsTransparent`) with `titlebarSeparatorStyle = .none`, and the system title text hidden (`titleVisibility = .hidden`, as in the main window) while `window.title` stays "Welcome to TinyStats" for Mission Control, the Window menu and accessibility; the in-content greeting on step 1 carries the welcome. The outer frame is derived from the 720×630 content rect of the standard titled window (`frameRect(forContentRect:)`) and the window is then created full-size at that frame, so `contentLayoutRect` stays 720×630 whatever the system title bar height (the outer frame is 720×662 where the bar is 32pt); the glass therefore extends behind the title bar (32pt on macOS 26/27), like the main window. Absolute frames are bottom-origin and unchanged; the flowing body is pinned to the root top with the title bar inset added (not to `contentLayoutGuide`, which AppKit drops when the root is reparented, e.g. by the evidence gallery). Window opacity and background are configured **before** the content view is installed, and `WelcomeBackgroundView` writes them only on change: setting `backgroundColor` during `setContentView` re-installs the title bar container beneath the content view on macOS 26/27, hiding the title and traffic lights under full-size content.
+- **macOS 14–25:** previous semantic window background (opaque window; the root view fills `windowBackgroundColor` under the transparent title bar); `platterFill` cards.
 - **Reduce Transparency / Increase Contrast:** `.solid` → `controlBackgroundColor` cards, full-strength `separatorColor` hairlines.
 - **New in v2:** the popover and context-menu *sketches* on Ready, and the "lens" outline, draw with `windowBackgroundColor` (sketch fill) and `separatorColor` (outline). The sketches get a 0.14 black shadow, 8pt y-offset and 24 blur, **only when not `.solid`**. They are never glass. One glass layer remains the rule.
 - Candy (`SystemStyle.moduleAccent`) is used **only** on module glyphs, module chart series and module icons inside sketches. Everything else is neutral or system accent.
@@ -147,7 +148,7 @@ Shared measurements: the body is 660 wide. "Card" means `WelcomeTileView`-style 
  [ Skip ]                          ━ ● ● ● ●                         [ Get Started ]
 ```
 
-- **Headline swap:** the slogan *is* the headline. `heading` shows "Your Mac, at a glance." at 34pt bold, centred, frame x30 w660 top 188 (y401) h41. A new root label `greeting`, "Welcome to TinyStats", sits above it at 15pt medium secondary, centred, top 166 (y445) h19, hidden on steps 2–5. The window title already says "Welcome to TinyStats". The ratio is 34:15 = 2.3×, so the squint test passes (holistic Step 1 "slogan competes").
+- **Headline swap:** the slogan *is* the headline. `heading` shows "Your Mac, at a glance." at 34pt bold, centred, frame x30 w660 top 188 (y401) h41. A new root label `greeting`, "Welcome to TinyStats", sits above it at 15pt medium secondary, centred, top 166 (y445) h19, hidden on steps 2–5. The window title (hidden visually, kept for accessibility) also says "Welcome to TinyStats". The ratio is 34:15 = 2.3×, so the squint test passes (holistic Step 1 "slogan competes").
 - **Stage (`WelcomeHeroView`, reworked)**, 660×196:
   - **1× bar**: a strip flush with the stage's top, h28, fill `labelColor` 5%, top corners matching the platter. On the left are 3–4 **ghost menus**: neutral rounded bars, 7pt tall, widths 34/26/30/22, `tertiaryLabelColor` at 55%, standing in for other apps' menus. **Remove the "tinyStats" wordmark** (holistic: implies an app menu). On the right is a real `MenuBarPreviewView` at native height (`NSStatusBar.system.thickness`), trailing inset 14, with CPU/MEM/NET from `MenuBarStyleExample.readout`.
   - **Lens**: a 1pt `tertiaryLabelColor` rounded rect (r6) around the 1× readouts, inset −4.

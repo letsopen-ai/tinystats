@@ -33,8 +33,15 @@ import TinyStatsCore
   /// Legacy sidebar controls must remain descendants of the effect for vibrancy.
   var legacyContentView: NSView? { treatment == .legacy ? material : nil }
 
-  init(role: Role = .panel, environment: @escaping () -> Environment = { .current }) {
+  /// Corner radius of the `.panel` glass. Window-wide surfaces pass 0 so the window server's own
+  /// rounding is the only outline.
+  private let panelCornerRadius: CGFloat
+  init(
+    role: Role = .panel, environment: @escaping () -> Environment = { .current },
+    panelCornerRadius: CGFloat = SystemStyle.Radius.platter
+  ) {
     self.role = role
+    self.panelCornerRadius = panelCornerRadius
     self.environment = environment
     super.init(frame: .zero)
     setAccessibilityElement(false)
@@ -73,7 +80,7 @@ import TinyStatsCore
           let glass = NSGlassEffectView()
           glass.style = .regular
           glass.cornerRadius =
-            role == .panel ? SystemStyle.Radius.platter : 0
+            role == .panel ? panelCornerRadius : 0
           glass.contentView = LegibilityBacking(role: role)
           material = glass
         }

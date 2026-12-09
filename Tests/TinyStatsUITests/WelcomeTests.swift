@@ -602,9 +602,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
       if let path = ProcessInfo.processInfo.environment["TINYSTATS_SYSTEM_RENDER_PATH"] {
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+        let crop = NSRect(x: 0, y: 0, width: 720, height: 630)  // drop the title bar band
+        let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: crop))
         root.effectiveAppearance.performAsCurrentDrawingAppearance {
-          root.cacheDisplay(in: root.bounds, to: bitmap)
+          root.cacheDisplay(in: crop, to: bitmap)
         }
         try #require(bitmap.representation(using: .png, properties: [:])).write(
           to: directory.appendingPathComponent(
@@ -770,9 +771,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
       else { continue }
       let directory = URL(fileURLWithPath: path, isDirectory: true)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+      let crop = NSRect(x: 0, y: 0, width: 720, height: 630)  // drop the title bar band
+      let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: crop))
       root.effectiveAppearance.performAsCurrentDrawingAppearance {
-        root.cacheDisplay(in: root.bounds, to: bitmap)
+        root.cacheDisplay(in: crop, to: bitmap)
       }
       try #require(bitmap.representation(using: .png, properties: [:])).write(
         to: directory.appendingPathComponent("welcome-step-1-greet-solid-\(theme.rawValue).png"))
@@ -1057,4 +1059,156 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   #expect(settings.layout == .one && settings.menuBarLayout == nil)
   #expect(!settings.separateItems)
   #expect(reopenedPreview.renderers.count == 1)
+}
+
+// MARK: - Window chrome (TIN-8)
+
+@MainActor private func welcomeEnvironment(_ treatment: GlassSurface.Treatment)
+  -> GlassSurface.Environment
+{
+  .init(
+    supportsGlass: treatment != .legacy, reduceTransparency: treatment == .solid,
+    increaseContrast: false)
+}
+
+/// The theme-frame subview that hosts the traffic lights (the title bar container).
+@MainActor private func welcomeTitlebarContainer(_ window: NSWindow) -> NSView? {
+  guard let frame = window.contentView?.superview,
+    let close = window.standardWindowButton(.closeButton)
+  else { return nil }
+  return frame.subviews.first { close.isDescendant(of: $0) }
+}
+
+@MainActor private func expectTitlebarAboveContent(_ window: NSWindow) throws {
+  let content = try #require(window.contentView)
+  let frame = try #require(content.superview)
+  let container = try #require(welcomeTitlebarContainer(window))
+  let titlebarIndex = try #require(frame.subviews.firstIndex { $0 === container })
+  let contentIndex = try #require(frame.subviews.firstIndex { $0 === content })
+  #expect(titlebarIndex > contentIndex)
+}
+
+@Test @MainActor func welcomeWindowUsesFullSizeContentWithTransparentTitleBarForEveryTreatment()
+  throws
+{
+  _ = NSApplication.shared
+  for treatment in [GlassSurface.Treatment.glass, .solid, .legacy] {
+    let controller = WelcomeController(
+      settings: { Settings() }, glassEnvironment: { welcomeEnvironment(treatment) })
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    #expect(window.styleMask.contains(.fullSizeContentView))
+    #expect(window.titlebarAppearsTransparent)
+    #expect(window.titlebarSeparatorStyle == .none)
+    #expect(window.titleVisibility == .hidden)
+    #expect(window.title == "Welcome to TinyStats")
+    #expect(window.contentLayoutRect.size == NSSize(width: 720, height: 630))
+    #expect(window.frame.width == 720)
+    #expect(window.frame.height > 630)
+    #expect(window.contentView?.frame.size == window.frame.size)
+    let content = try #require(window.contentView)
+    #expect(content.frame == content.superview?.bounds)
+    #expect(window.isOpaque == (treatment != .glass))
+    #expect(window.backgroundColor == (treatment == .glass ? .clear : .windowBackgroundColor))
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeHiddenTitleKeepsTitleBarMetricsAndZOrder() throws {
+  _ = NSApplication.shared
+  for treatment in [GlassSurface.Treatment.glass, .solid, .legacy] {
+    let controller = WelcomeController(
+      settings: { Settings() }, glassEnvironment: { welcomeEnvironment(treatment) })
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    #expect(window.titleVisibility == .hidden)
+    #expect(window.title == "Welcome to TinyStats")
+    let hidden = (window.frame, window.contentLayoutRect, controller.titleBarInset)
+    window.titleVisibility = .visible
+    #expect(window.frame == hidden.0)
+    #expect(window.contentLayoutRect == hidden.1)
+    let rootHeight = try #require(window.contentView).bounds.height
+    #expect(window.contentLayoutRect.height == rootHeight - controller.titleBarInset)
+    try expectTitlebarAboveContent(window)
+    window.titleVisibility = .hidden
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeTitleBarStaysAboveContentAfterTreatmentToggles() throws {
+  _ = NSApplication.shared
+  var environment = welcomeEnvironment(.glass)
+  let controller = WelcomeController(settings: { Settings() }, glassEnvironment: { environment })
+  defer { controller.close() }
+  let window = try #require(controller.window)
+  window.orderFrontRegardless()
+  defer { window.orderOut(nil) }
+  let root = try #require(window.contentView as? WelcomeBackgroundView)
+  try expectTitlebarAboveContent(window)
+  for treatment in [GlassSurface.Treatment.solid, .glass, .legacy, .glass] {
+    environment = welcomeEnvironment(treatment)
+    root.systemStyleDidChange()
+    #expect(window.isOpaque == (treatment != .glass))
+    try expectTitlebarAboveContent(window)
+  }
+}
+
+@Test @MainActor func welcomeGlassPanelIsFlushWhileOtherPanelsKeepTheirRadius() throws {
+  guard #available(macOS 26, *) else { return }
+  let environment = { welcomeEnvironment(.glass) }
+  let controller = WelcomeController(settings: { Settings() }, glassEnvironment: environment)
+  defer { controller.close() }
+  let root = try #require(controller.window?.contentView)
+  let surface = try #require(welcomeViews(root).compactMap { $0 as? GlassSurface }.first)
+  let welcomeGlass = try #require(surface.subviews.first as? NSGlassEffectView)
+  #expect(welcomeGlass.cornerRadius == 0)
+  let other = GlassSurface(role: .panel, environment: environment)
+  #expect((other.subviews.first as? NSGlassEffectView)?.cornerRadius == SystemStyle.Radius.platter)
+}
+
+@Test @MainActor func welcomeContentStaysBelowTheTitleBarOnEveryStep() throws {
+  _ = NSApplication.shared
+  for step in 0..<5 {
+    let controller = WelcomeController(settings: { Settings() }, initialStep: step)
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    let root = try #require(window.contentView)
+    root.layoutSubtreeIfNeeded()
+    let limit = window.contentLayoutRect.maxY
+    let body = try #require(root.subviews.first { $0 is NSStackView })
+    #expect(
+      abs(
+        body.convert(body.bounds, to: nil).maxY
+          - (limit - WelcomeController.bodyTopOffset(step: step))) < 0.5,
+      "step \(step + 1): body top is not pinned below the title bar")
+    for view in root.subviews where !view.isHidden && !(view is GlassSurface) {
+      let top = view.convert(view.bounds, to: nil).maxY
+      #expect(top <= limit + 0.5, "step \(step + 1): \(type(of: view)) top \(top) > \(limit)")
+    }
+  }
+}
+
+@Test @MainActor func welcomeBodyLayoutSurvivesReparentingTheRoot() throws {
+  _ = NSApplication.shared
+  for step in 0..<5 {
+    let controller = WelcomeController(settings: { Settings() }, initialStep: step)
+    defer { controller.close() }
+    let window = try #require(controller.window)
+    let root = try #require(window.contentView)
+    root.layoutSubtreeIfNeeded()
+    let body = try #require(root.subviews.first { $0 is NSStackView })
+    let before = body.frame
+    window.contentView = nil
+    let host = NSWindow(
+      contentRect: .init(x: 0, y: 0, width: 720, height: root.frame.height),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = root
+    root.layoutSubtreeIfNeeded()
+    #expect(!body.hasAmbiguousLayout, "step \(step + 1)")
+    #expect(body.frame == before, "step \(step + 1): \(body.frame) != \(before)")
+    #expect(body.frame.height > 0)
+    host.contentView = nil
+    host.close()
+  }
 }

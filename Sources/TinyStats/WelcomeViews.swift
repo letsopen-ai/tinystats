@@ -116,7 +116,7 @@ enum WelcomeFixture {
   private let environment: () -> GlassSurface.Environment
   init(frame: NSRect, environment: @escaping () -> GlassSurface.Environment) {
     self.environment = environment
-    surface = GlassSurface(environment: environment)
+    surface = GlassSurface(environment: environment, panelCornerRadius: 0)
     super.init(frame: frame)
     surface.frame = bounds
     surface.autoresizingMask = [.width, .height]
@@ -128,8 +128,13 @@ enum WelcomeFixture {
   override func systemStyleDidChange() {
     super.systemStyleDidChange()
     let glass = environment().treatment == .glass
-    window?.isOpaque = !glass
-    window?.backgroundColor = glass ? .clear : .windowBackgroundColor
+    if let window {
+      // Write only on change: a redundant backgroundColor write during setContentView inverts
+      // the title bar container's z-order on macOS 26/27.
+      let color: NSColor = glass ? .clear : .windowBackgroundColor
+      if window.isOpaque == glass { window.isOpaque = !glass }
+      if window.backgroundColor != color { window.backgroundColor = color }
+    }
     surface.isHidden = environment().treatment == .legacy
     func invalidate(_ view: NSView) {
       view.needsDisplay = true
