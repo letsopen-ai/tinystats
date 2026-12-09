@@ -59,3 +59,50 @@ Only the two eight-row projections cross to the main actor; no full process hist
 The change is validated with bounded/cache/aggregation regressions and synthetic gallery fixtures. Whole-app Release overhead under real process churn and Intel/macOS 14/15 runtime cost remain unmeasured; the maintainer’s full verification and benchmark workflow is separate.
 
 Grouping changes on visible CPU/Memory rearm the existing shared timer/schedule for a sample, immediately if the last collection is at least one second old or deferred to that boundary; they do not reset process rate baselines or restart the unrelated Network ledger. Pause/sleep suppress collection. The deliberate one-shot response to a user action adds no recurring polling or retained full scan. CPU partial sums retain an unmeasured-member count in the same eight-row projections, with no full UI process ledger. All readings reloads only changed body cells when its grouping header remains at the same index, preserving the native control/focus; structural refreshes restore focus. These are bounded operation/lifetime changes, not measured performance claims.
+
+## Rotate cut-frame cost (synthetic)
+
+A Rotate cut renders its whole frame set synchronously on the main actor before Core Animation plays it. `Tests/TinyStatsUITests/RotateCutCostTests.swift` times that rendering offscreen. These figures are **synthetic**: they are not measurements of the running app.
+
+### Measured (synthetic, offscreen, debug test build)
+
+Apple M4 (arm64), macOS 27.2.1 (26B131), Xcode 27.1, 2026-12-08. One filtered run (`swift test --build-system native --filter RotateCutCost`) with 1 warm-up and 20 timed cuts per row. p95 is the nearest-rank value. Frame-set bytes are the sum of `bytesPerRow × height` over a cut's frames.
+
+| Scale | Readouts | Cut | Appearance | Frames | Pixels | Median ms/cut | p95 ms/cut | Median ms/frame | Frame-set bytes |
+| ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 5 | advance | aqua | 15 | 83×24 | 2.64 | 2.69 | 0.176 | 126720 |
+| 1 | 5 | advance | darkAqua | 15 | 83×24 | 2.71 | 2.73 | 0.181 | 126720 |
+| 1 | 5 | wrap | aqua | 13 | 83×24 | 2.43 | 2.45 | 0.187 | 109824 |
+| 1 | 5 | wrap | darkAqua | 13 | 83×24 | 2.75 | 2.78 | 0.212 | 109824 |
+| 1 | 9 | advance | aqua | 15 | 86×24 | 6.34 | 6.38 | 0.422 | 126720 |
+| 1 | 9 | advance | darkAqua | 15 | 86×24 | 6.38 | 6.42 | 0.425 | 126720 |
+| 1 | 9 | wrap | aqua | 13 | 86×24 | 4.89 | 4.93 | 0.376 | 109824 |
+| 1 | 9 | wrap | darkAqua | 13 | 86×24 | 4.95 | 5.02 | 0.381 | 109824 |
+| 2 | 5 | advance | aqua | 15 | 166×48 | 2.65 | 2.68 | 0.177 | 483840 |
+| 2 | 5 | advance | darkAqua | 15 | 166×48 | 3.42 | 3.68 | 0.228 | 483840 |
+| 2 | 5 | wrap | aqua | 13 | 166×48 | 2.59 | 2.69 | 0.199 | 419328 |
+| 2 | 5 | wrap | darkAqua | 13 | 166×48 | 3.66 | 3.77 | 0.281 | 419328 |
+| 2 | 9 | advance | aqua | 15 | 172×48 | 6.16 | 6.34 | 0.411 | 506880 |
+| 2 | 9 | advance | darkAqua | 15 | 172×48 | 7.24 | 7.33 | 0.483 | 506880 |
+| 2 | 9 | wrap | aqua | 13 | 172×48 | 5.08 | 5.10 | 0.391 | 439296 |
+| 2 | 9 | wrap | darkAqua | 13 | 172×48 | 5.60 | 5.81 | 0.431 | 439296 |
+| 3 | 5 | advance | aqua | 15 | 249×72 | 2.75 | 2.87 | 0.183 | 1105920 |
+| 3 | 5 | advance | darkAqua | 15 | 249×72 | 3.96 | 4.13 | 0.264 | 1105920 |
+| 3 | 5 | wrap | aqua | 13 | 249×72 | 2.79 | 2.83 | 0.215 | 958464 |
+| 3 | 5 | wrap | darkAqua | 13 | 249×72 | 4.34 | 4.61 | 0.334 | 958464 |
+| 3 | 9 | advance | aqua | 15 | 258×72 | 6.36 | 6.38 | 0.424 | 1140480 |
+| 3 | 9 | advance | darkAqua | 15 | 258×72 | 8.09 | 8.31 | 0.539 | 1140480 |
+| 3 | 9 | wrap | aqua | 13 | 258×72 | 5.22 | 5.24 | 0.402 | 988416 |
+| 3 | 9 | wrap | darkAqua | 13 | 258×72 | 6.16 | 6.31 | 0.474 | 988416 |
+
+### Budgets enforced by tests
+
+- 15 frames for an advance cut and 13 for a wrap.
+- Every frame's pixel size is the slot's bounds × scale.
+- A frame set is at most 1.25 MiB (1,310,720 bytes) at 3×. A 1 MiB budget was planned, but advance cuts already exceed it (1,105,920 bytes with five readouts, 1,140,480 with nine); rendering was not changed.
+- p95 below 50 ms per cut. This is a loose ceiling for catching large regressions, not a performance target.
+- Interrupting a cut releases its cover view.
+
+### Not measured
+
+Release-build CPU, wakeups, memory footprint, compositor cost, macOS 14/15, Intel, and a physical 1× display (the 1× rows are offscreen bitmaps).

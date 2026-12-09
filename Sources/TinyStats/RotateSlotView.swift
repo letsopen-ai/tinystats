@@ -462,8 +462,8 @@ import TinyStatsCore
 
   private static let advanceDuration = 0.26
   private static let wrapDuration = 0.22
-  private static let advanceFrames = 14
-  private static let wrapFrames = 12
+  static let advanceFrames = 14
+  static let wrapFrames = 12
 
   private func playCut(_ cut: RotateCut) {
     interruptCut()
@@ -472,15 +472,7 @@ import TinyStatsCore
       needsDisplay = true
       return
     }
-    let frames = cut.wraps ? Self.wrapFrames : Self.advanceFrames
-    var images: [CGImage] = []
-    for index in 0...frames {
-      let progress = Double(index) / Double(frames)
-      if let image = renderCutFrame(cut, progress: progress, scale: scale) {
-        images.append(image)
-      }
-    }
-    guard images.count == frames + 1 else {
+    guard let images = renderCutFrames(cut, scale: scale) else {
       needsDisplay = true
       return
     }
@@ -495,6 +487,19 @@ import TinyStatsCore
     // The resting drawing beneath stays empty while the cover plays; `cutFinished`
     // redraws it before the cover is removed.
     needsDisplay = true
+  }
+
+  /// Every frame of a cut, start and end states included; nil if any frame fails.
+  func renderCutFrames(_ cut: RotateCut, scale: CGFloat) -> [CGImage]? {
+    let frames = cut.wraps ? Self.wrapFrames : Self.advanceFrames
+    var images: [CGImage] = []
+    for index in 0...frames {
+      let progress = Double(index) / Double(frames)
+      if let image = renderCutFrame(cut, progress: progress, scale: scale) {
+        images.append(image)
+      }
+    }
+    return images.count == frames + 1 ? images : nil
   }
 
   /// A running cut jumps to its end state (used when the dropdown opens mid-cut and when
