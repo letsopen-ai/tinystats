@@ -25,9 +25,9 @@ The harness creates an isolated, local-only preferences suite (stacked CPU/memor
 
 Run `python3 scripts/benchmark-app.py --help` for other workloads (menu bar styles, History, Weather, clocks, rules and more). For meaningful numbers, keep the bundle fixed, avoid other builds or tests during the run, and do not interact with the app while sampling.
 
-## Rotate vs One menu-bar workload
+## Intelligent (formerly Rotate) vs One menu-bar workload
 
-This compares the Rotate layout (one status item that moves through the readouts about every 4 s, pre-rendering 13–15 frames on the main thread for each cut) with the One layout (the same readouts side by side in one status item). Quit any running TinyStats first, build once, then measure both with the same bundle:
+This compares the Intelligent layout (one status item that moves through the readouts about every 4 s, pre-rendering 13–15 full-face frames on the main thread for each cut) with the One layout (the same readouts side by side in one status item). The CLI flag keeps its historical name `--menubar-rotate`, and the persisted layout raw value remains `"rotate"` for 0.39.x compatibility. Quit any running TinyStats first, build once, then measure both with the same bundle:
 
 ```sh
 scripts/build-app.sh --universal
@@ -35,9 +35,9 @@ python3 scripts/benchmark-app.py --menubar-rotate --warmup 15 --duration 60 --ou
 python3 scripts/benchmark-app.py --menubar-one --warmup 15 --duration 60 --output build/menubar-one.json
 ```
 
-Both flags seed CPU, GPU, Memory, Disks, Network, Sensors, Battery and Time with the default stacked style, standard size and regular weight. The seeded settings differ only in `menuBarLayout: "rotate"`. Weather stays off. Both are closed-popover workloads, so they cannot be combined with window or Settings workloads, or with `--menubar-mixed`, `--battery-formats`, `--clock-formats` or `--clock-graphics`.
+Both flags seed CPU, GPU, Memory, Disks, Network, Sensors, Battery and Time with the default stacked style, standard size and regular weight. The seeded settings differ only in `menuBarLayout: "rotate"` (the legacy raw value for Intelligent). Weather stays off. Both are closed-popover workloads, so they cannot be combined with window or Settings workloads, or with `--menubar-mixed`, `--battery-formats`, `--clock-formats` or `--clock-graphics`.
 
-In the two JSON files, first check that `menubar_layout` is `rotate` and `one` respectively and that `executable_sha256` matches. Then compare:
+In the two JSON files, first check that `menubar_layout` is `rotate` (Intelligent) and `one` respectively and that `executable_sha256` matches. Then compare:
 
 - `cpu_percent_one_core`
 - `idle_wakeups_per_second`
@@ -48,8 +48,8 @@ Caveats:
 - The harness uses isolated preferences. One run of each on one machine is indicative only; repeat and alternate the order before reading much into a small difference.
 - Do not interact with the Mac during a run. A pointer resting over the status item, or an open summary, pauses rotation.
 - Keep the status item visible (not hidden by a crowded menu bar or the notch) and the display awake. The harness does not verify either, or that any cut happened.
-- Turn Reduce Motion off yourself before measuring cut cost: with it on, Rotate switches readouts without cut frames. Use the same power source and Low Power Mode setting for both runs.
-- Rotate skips readouts that have no reading, such as Battery on a desktop Mac.
+- Turn Reduce Motion off yourself before measuring cut cost: with it on, Intelligent switches readouts without cut frames. Use the same power source and Low Power Mode setting for both runs.
+- Intelligent skips readouts that have no reading, such as Battery on a desktop Mac. Battery on a laptop renders its enlarged icon face; a desktop shows the plug/AC state.
 - Do not compare process CPU with figures from before 0.29.0 (see the erratum below).
 
 ## Recent observations
@@ -87,46 +87,46 @@ The change is validated with bounded/cache/aggregation regressions and synthetic
 
 Grouping changes on visible CPU/Memory rearm the existing shared timer/schedule for a sample, immediately if the last collection is at least one second old or deferred to that boundary; they do not reset process rate baselines or restart the unrelated Network ledger. Pause/sleep suppress collection. The deliberate one-shot response to a user action adds no recurring polling or retained full scan. CPU partial sums retain an unmeasured-member count in the same eight-row projections, with no full UI process ledger. All readings reloads only changed body cells when its grouping header remains at the same index, preserving the native control/focus; structural refreshes restore focus. These are bounded operation/lifetime changes, not measured performance claims.
 
-## Rotate cut-frame cost (synthetic)
+## Intelligent cut-frame cost (synthetic)
 
-A Rotate cut renders its whole frame set synchronously on the main actor before Core Animation plays it. `Tests/TinyStatsUITests/RotateCutCostTests.swift` times that rendering offscreen. These figures are **synthetic**: they are not measurements of the running app.
+An Intelligent cut renders its whole frame set synchronously on the main actor before Core Animation plays it. `Tests/TinyStatsUITests/RotateCutCostTests.swift` times that rendering offscreen. These figures are **synthetic**: they are not measurements of the running app.
 
 ### Measured (synthetic, offscreen, debug test build)
 
-Apple M4 (arm64), macOS 27.2.1 (26B131), Xcode 27.1, 2026-12-08. One filtered run (`swift test --build-system native --filter RotateCutCost`) with 1 warm-up and 20 timed cuts per row. p95 is the nearest-rank value. Frame-set bytes are the sum of `bytesPerRow × height` over a cut's frames.
+Apple M4 (arm64), macOS 27.2.1 (26B131), Xcode 27.1, 2026-12-18. One filtered run (`swift test --build-system native --filter RotateCutCost`) with 1 warm-up and 20 timed cuts per row. The wider purpose-built Intelligent faces raise the 3× frame-set size from the earlier glyph slot; all rows remain under the 1.25 MiB test budget. p95 is the nearest-rank value. Frame-set bytes are the sum of `bytesPerRow × height` over a cut's frames.
 
 | Scale | Readouts | Cut | Appearance | Frames | Pixels | Median ms/cut | p95 ms/cut | Median ms/frame | Frame-set bytes |
 | ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | 5 | advance | aqua | 15 | 83×24 | 2.64 | 2.69 | 0.176 | 126720 |
-| 1 | 5 | advance | darkAqua | 15 | 83×24 | 2.71 | 2.73 | 0.181 | 126720 |
-| 1 | 5 | wrap | aqua | 13 | 83×24 | 2.43 | 2.45 | 0.187 | 109824 |
-| 1 | 5 | wrap | darkAqua | 13 | 83×24 | 2.75 | 2.78 | 0.212 | 109824 |
-| 1 | 9 | advance | aqua | 15 | 86×24 | 6.34 | 6.38 | 0.422 | 126720 |
-| 1 | 9 | advance | darkAqua | 15 | 86×24 | 6.38 | 6.42 | 0.425 | 126720 |
-| 1 | 9 | wrap | aqua | 13 | 86×24 | 4.89 | 4.93 | 0.376 | 109824 |
-| 1 | 9 | wrap | darkAqua | 13 | 86×24 | 4.95 | 5.02 | 0.381 | 109824 |
-| 2 | 5 | advance | aqua | 15 | 166×48 | 2.65 | 2.68 | 0.177 | 483840 |
-| 2 | 5 | advance | darkAqua | 15 | 166×48 | 3.42 | 3.68 | 0.228 | 483840 |
-| 2 | 5 | wrap | aqua | 13 | 166×48 | 2.59 | 2.69 | 0.199 | 419328 |
-| 2 | 5 | wrap | darkAqua | 13 | 166×48 | 3.66 | 3.77 | 0.281 | 419328 |
-| 2 | 9 | advance | aqua | 15 | 172×48 | 6.16 | 6.34 | 0.411 | 506880 |
-| 2 | 9 | advance | darkAqua | 15 | 172×48 | 7.24 | 7.33 | 0.483 | 506880 |
-| 2 | 9 | wrap | aqua | 13 | 172×48 | 5.08 | 5.10 | 0.391 | 439296 |
-| 2 | 9 | wrap | darkAqua | 13 | 172×48 | 5.60 | 5.81 | 0.431 | 439296 |
-| 3 | 5 | advance | aqua | 15 | 249×72 | 2.75 | 2.87 | 0.183 | 1105920 |
-| 3 | 5 | advance | darkAqua | 15 | 249×72 | 3.96 | 4.13 | 0.264 | 1105920 |
-| 3 | 5 | wrap | aqua | 13 | 249×72 | 2.79 | 2.83 | 0.215 | 958464 |
-| 3 | 5 | wrap | darkAqua | 13 | 249×72 | 4.34 | 4.61 | 0.334 | 958464 |
-| 3 | 9 | advance | aqua | 15 | 258×72 | 6.36 | 6.38 | 0.424 | 1140480 |
-| 3 | 9 | advance | darkAqua | 15 | 258×72 | 8.09 | 8.31 | 0.539 | 1140480 |
-| 3 | 9 | wrap | aqua | 13 | 258×72 | 5.22 | 5.24 | 0.402 | 988416 |
-| 3 | 9 | wrap | darkAqua | 13 | 258×72 | 6.16 | 6.31 | 0.474 | 988416 |
+| 1 | 5 | advance | aqua | 15 | 94×24 | 3.01 | 3.26 | 0.201 | 138240 |
+| 1 | 5 | advance | darkAqua | 15 | 94×24 | 3.57 | 3.63 | 0.238 | 138240 |
+| 1 | 5 | wrap | aqua | 13 | 94×24 | 2.97 | 3.03 | 0.229 | 119808 |
+| 1 | 5 | wrap | darkAqua | 13 | 94×24 | 3.61 | 3.68 | 0.278 | 119808 |
+| 1 | 9 | advance | aqua | 15 | 97×24 | 5.57 | 5.66 | 0.371 | 149760 |
+| 1 | 9 | advance | darkAqua | 15 | 97×24 | 6.19 | 6.94 | 0.413 | 149760 |
+| 1 | 9 | wrap | aqua | 13 | 97×24 | 4.84 | 4.94 | 0.373 | 129792 |
+| 1 | 9 | wrap | darkAqua | 13 | 97×24 | 5.30 | 5.37 | 0.408 | 129792 |
+| 2 | 5 | advance | aqua | 15 | 188×48 | 3.24 | 3.35 | 0.216 | 552960 |
+| 2 | 5 | advance | darkAqua | 15 | 188×48 | 4.67 | 4.87 | 0.311 | 552960 |
+| 2 | 5 | wrap | aqua | 13 | 188×48 | 3.29 | 3.38 | 0.253 | 479232 |
+| 2 | 5 | wrap | darkAqua | 13 | 188×48 | 5.06 | 5.59 | 0.389 | 479232 |
+| 2 | 9 | advance | aqua | 15 | 194×48 | 5.85 | 5.93 | 0.390 | 576000 |
+| 2 | 9 | advance | darkAqua | 15 | 194×48 | 7.65 | 7.87 | 0.510 | 576000 |
+| 2 | 9 | wrap | aqua | 13 | 194×48 | 5.12 | 5.18 | 0.394 | 499200 |
+| 2 | 9 | wrap | darkAqua | 13 | 194×48 | 6.48 | 7.46 | 0.499 | 499200 |
+| 3 | 5 | advance | aqua | 15 | 282×72 | 3.45 | 3.52 | 0.230 | 1244160 |
+| 3 | 5 | advance | darkAqua | 15 | 282×72 | 5.40 | 5.56 | 0.360 | 1244160 |
+| 3 | 5 | wrap | aqua | 13 | 282×72 | 3.50 | 3.60 | 0.269 | 1078272 |
+| 3 | 5 | wrap | darkAqua | 13 | 282×72 | 5.88 | 6.10 | 0.452 | 1078272 |
+| 3 | 9 | advance | aqua | 15 | 291×72 | 6.14 | 7.03 | 0.409 | 1278720 |
+| 3 | 9 | advance | darkAqua | 15 | 291×72 | 9.02 | 9.34 | 0.602 | 1278720 |
+| 3 | 9 | wrap | aqua | 13 | 291×72 | 5.74 | 5.86 | 0.441 | 1108224 |
+| 3 | 9 | wrap | darkAqua | 13 | 291×72 | 7.44 | 7.82 | 0.572 | 1108224 |
 
 ### Budgets enforced by tests
 
 - 15 frames for an advance cut and 13 for a wrap.
 - Every frame's pixel size is the slot's bounds × scale.
-- A frame set is at most 1.25 MiB (1,310,720 bytes) at 3×. A 1 MiB budget was planned, but advance cuts already exceed it (1,105,920 bytes with five readouts, 1,140,480 with nine); rendering was not changed.
+- A frame set is at most 1.25 MiB (1,310,720 bytes) at 3×. A 1 MiB budget was planned, but advance cuts exceed it (1,244,160 bytes with five readouts, 1,278,720 with nine); rendering was not changed.
 - p95 below 50 ms per cut. This is a loose ceiling for catching large regressions, not a performance target.
 - Interrupting a cut releases its cover view.
 

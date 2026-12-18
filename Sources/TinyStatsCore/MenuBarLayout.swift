@@ -9,10 +9,11 @@ public enum MenuBarLayoutAction: Equatable, Sendable {
 }
 
 /// The menu-bar layout shown by the icon-only Layout control. The saved `separateItems`
-/// Bool keeps its original Separate/One meaning; Rotate is an additional saved option
-/// (`menuBarLayout`) that no existing profile is migrated into. Choosing Separate or One
-/// keeps `separateItems` authoritative so older versions and both layouts behave exactly
-/// as before; choosing Rotate leaves the saved Separate/One choice untouched for the
+/// Bool keeps its original Separate/One meaning; Intelligent (saved raw value "rotate"
+/// for compatibility with 0.39.x profiles) is an additional saved option (`menuBarLayout`)
+/// that no existing profile is migrated into. Choosing Separate or One keeps
+/// `separateItems` authoritative so older versions and both layouts behave exactly as
+/// before; choosing Intelligent leaves the saved Separate/One choice untouched for the
 /// switch back.
 public enum MenuBarLayoutKind: String, Codable, CaseIterable, Sendable {
   case separate, one, rotate
@@ -21,11 +22,11 @@ public enum MenuBarLayoutKind: String, Codable, CaseIterable, Sendable {
     switch self {
     case .separate: "Separate"
     case .one: "One"
-    case .rotate: "Rotate"
+    case .rotate: "Intelligent"
     }
   }
 
-  /// One native status item is shared by One and Rotate.
+  /// One native status item is shared by One and Intelligent.
   public var usesSingleItem: Bool { self != .separate }
 }
 

@@ -83,8 +83,9 @@ public struct Settings: Codable, Equatable, Sendable {
   public var theme: AppTheme = .system
   public var interval: Double = 2
   public var separateItems = true
-  /// Saved Rotate choice. nil keeps `separateItems` authoritative (Separate/One), so no
-  /// existing profile is migrated into Rotate and downgrade builds ignore the key.
+  /// Saved Intelligent choice (raw value "rotate" for 0.39.x profile compatibility). nil keeps
+  /// `separateItems` authoritative (Separate/One), so no existing profile is migrated into
+  /// Intelligent and downgrade builds ignore the key.
   public var menuBarLayout: MenuBarLayoutKind? = nil
   public var menuBarWeight: MenuBarWeight = .regular
   public var readouts: [Module] = [.cpu, .memory, .network]
@@ -143,7 +144,7 @@ public struct Settings: Codable, Equatable, Sendable {
     theme = (try? container.decode(AppTheme.self, forKey: .theme)) ?? .system
     interval = (try? container.decode(Double.self, forKey: .interval)) ?? fallback.interval
     separateItems = (try? container.decode(Bool.self, forKey: .separateItems)) ?? true
-    // A missing or malformed Rotate value falls back to the saved Separate/One choice.
+    // A missing or malformed Intelligent value falls back to the saved Separate/One choice.
     // Only Rotate is stored here: a damaged or newer "separate"/"one" must never override
     // the authoritative `separateItems` value.
     menuBarLayout =
@@ -251,7 +252,7 @@ public struct Settings: Codable, Equatable, Sendable {
     init?(stringValue: String) { self.stringValue = stringValue }
     init?(intValue: Int) { return nil }
   }
-  /// The effective menu-bar layout. Rotate persists independently of `separateItems`;
+  /// The effective menu-bar layout. Intelligent persists independently of `separateItems`;
   /// Separate and One keep writing the legacy key so its saved meaning never changes.
   public var layout: MenuBarLayoutKind {
     get { menuBarLayout ?? (separateItems ? .separate : .one) }

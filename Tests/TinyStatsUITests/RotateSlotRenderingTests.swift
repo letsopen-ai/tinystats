@@ -4,12 +4,15 @@ import Testing
 @testable import TinyStats
 @testable import TinyStatsCore
 
-@MainActor private func render(_ view: NSView, name: String) throws -> NSBitmapImageRep {
+@MainActor private func render(
+  _ view: NSView, name: String, scale: CGFloat = 2
+) throws -> NSBitmapImageRep {
   _ = NSApplication.shared
   let rep = try #require(
     NSBitmapImageRep(
       bitmapDataPlanes: nil,
-      pixelsWide: Int(ceil(view.bounds.width * 2)), pixelsHigh: Int(ceil(view.bounds.height * 2)),
+      pixelsWide: Int(ceil(view.bounds.width * scale)),
+      pixelsHigh: Int(ceil(view.bounds.height * scale)),
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
   rep.size = view.bounds.size
@@ -25,102 +28,10 @@ import Testing
   return rep
 }
 
-/// Renders the Rotate slot offscreen for the required states: GPU on screen with nine
-/// readouts and mixed bands, the first readout, the last readout, in light and dark
-/// appearance at 2× backing scale. PNGs are written when
-/// `TINYSTATS_ROTATE_SNAPSHOT_DIR` is set; otherwise the bitmap is only asserted.
-@Test @MainActor func rotateSlotRendersMixedBandsPositionsAndAppearances() throws {
-  struct Case {
-    let name: String
-    let appearance: NSAppearance.Name
-    let cuts: Int
-  }
-  let cases = [
-    Case(name: "rotate-gpu-9-mixed-light", appearance: .aqua, cuts: 2),
-    Case(name: "rotate-gpu-9-mixed-dark", appearance: .darkAqua, cuts: 2),
-    Case(name: "rotate-first-light", appearance: .aqua, cuts: 0),
-    Case(name: "rotate-first-dark", appearance: .darkAqua, cuts: 0),
-    Case(name: "rotate-last-light", appearance: .aqua, cuts: 8),
-    Case(name: "rotate-last-dark", appearance: .darkAqua, cuts: 8),
-  ]
-  for testCase in cases {
-    let view = slotView(appearance: testCase.appearance, cuts: testCase.cuts)
-    #expect(view.bounds.width > 15)
-    let rep = try render(view, name: testCase.name)
-    #expect(rep.pixelsWide == Int(view.bounds.width) * 2)
-    #expect(rep.pixelsHigh == 48)
-  }
+private func png(_ rep: NSBitmapImageRep) throws -> Data {
+  try #require(rep.representation(using: .png, properties: [:]))
 }
 
-@Test @MainActor func rotateSlotKeepsOneFixedWidthAcrossTheWholeCycle() throws {
-  let view = slotView(appearance: .aqua)
-  let width = view.preferredWidth
-  for cut in 1...10 {
-    view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
-    view.interruptCut()
-    #expect(view.preferredWidth == width)
-  }
-  // The wrap returns to the first readout without changing the width either.
-  view.tick(now: 9 * RotateAdvancer.dwell, clockOnly: false)
-  view.interruptCut()
-  #expect(view.preferredWidth == width)
-}
-
-@Test @MainActor func rotateSlotWidthStaysFixedWhenValuesChange() throws {
-  let view = slotView(appearance: .aqua)
-  let width = view.preferredWidth
-  #expect(width >= CGFloat(RotateSlotMetrics.leadingColumn) + RotateSlotView.minimumTextColumn)
-  // Percent readouts moving from one to three digits, a shorter clock, a longer weather
-  // reading and a different network rate never move the item.
-  for (module, value) in [
-    (Module.cpu, "9%"), (.cpu, "100%"), (.memory, "7%"), (.memory, "100%"), (.gpu, "100%"),
-    (.disks, "100%"), (.battery, "100%"), (.sensors, "100°"), (.weather, "-12°"),
-    (.clock, "9:05"),
-  ] {
-    var readouts = view.readouts
-    let index = try #require(readouts.firstIndex { $0.module == module })
-    readouts[index].value = value
-    view.readouts = readouts
-    #expect(view.preferredWidth == width, "\(module) \(value)")
-  }
-  var readouts = view.readouts
-  let network = try #require(readouts.firstIndex { $0.module == .network })
-  readouts[network].value = "↑ 999 MB/s"
-  readouts[network].secondary = "↓ 1.0 KB/s"
-  view.readouts = readouts
-  #expect(view.preferredWidth == width)
-}
-
-@Test @MainActor func rotateSlotSizesItsTextColumnFromTemplatesNotCurrentValues() throws {
-  // A single short readout still reserves the design's 50 pt column and its "100%" template.
-  let view = RotateSlotView()
-  view.readouts = [rotateReadouts()[0]]
-  let leading = CGFloat(RotateSlotMetrics.leadingColumn)
-  let trailing = CGFloat(RotateSlotMetrics.trailingPadding)
-  #expect(
-    view.preferredWidth >= leading + RotateSlotView.minimumTextColumn + trailing)
-  let before = view.preferredWidth
-  var wide = view.readouts
-  wide[0].value = "100%"
-  view.readouts = wide
-  #expect(view.preferredWidth == before)
-}
-
-@Test @MainActor func rotateSlotSpeaksElevatedThermalStateWithoutNamingFair() throws {
-  var readouts = rotateReadouts()
-  readouts.removeAll { $0.module == .battery }
-  let view = RotateSlotView()
-  view.readouts = readouts
-  view.bands = [.sensors: .midHigh]
-  view.tick(now: 0, clockOnly: false)
-  let summary = view.spokenSummary()
-  #expect(summary.contains("Sensors thermal state elevated"))
-  #expect(!summary.contains("Fair"))
-}
-
-// MARK: - Regression: review round 1
-
-/// Counts pixels with any ink in a rendered bitmap.
 private func inkPixels(_ rep: NSBitmapImageRep) -> Int {
   var count = 0
   for y in 0..<rep.pixelsHigh {
@@ -156,47 +67,307 @@ private func inkPixels(_ image: CGImage) -> Int {
   return stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] > 2 }.count
 }
 
-@Test @MainActor func rotateCutShowsItsEndStateAndNeverEndsOnABlankFrame() throws {
-  let view = slotView(appearance: .aqua)
-  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
-  let cover = try #require(view.cutCover)
-  let layer = try #require(cover.layer)
-  let animation = try #require(
-    layer.animation(forKey: RotateCutFrameView.animationKey) as? CAKeyframeAnimation)
-  let values = try #require(animation.values)
-  let keyTimes = try #require(animation.keyTimes)
-  // A discrete keyframe animation takes one more key time than values, so the final
-  // end-state frame has its own slice of the cut.
-  #expect(keyTimes.count == values.count + 1)
-  #expect(keyTimes.first?.doubleValue == 0 && keyTimes.last?.doubleValue == 1)
-  #expect(zip(keyTimes, keyTimes.dropFirst()).allSatisfy { $0.doubleValue < $1.doubleValue })
-  // The layer's own contents are the last frame, so the cover still shows the end state
-  // once the animation is removed, and that frame has ink.
-  let end = try #require(cgImage(layer.contents))
-  #expect(inkPixels(end) > 0)
-  let lastFrame = try #require(cgImage(values.last))
-  #expect(end.width == lastFrame.width && end.height == lastFrame.height)
-  #expect(inkPixels(end) == inkPixels(lastFrame))
-  // Finishing the animation hands over to the resting drawing, which has ink as well.
-  cover.animationDidStop(animation, finished: true)
-  #expect(!view.isCutting && view.cutCover == nil)
-  #expect(!view.subviews.contains { $0 is RotateCutFrameView })
-  #expect(inkPixels(try render(view, name: "rotate-after-cut-finished")) > 0)
+@MainActor private func faceView(
+  _ module: Module, appearance: NSAppearance.Name = .aqua,
+  mutate: (inout MenuBarReadout) -> Void = { _ in }
+) -> RotateSlotView {
+  var item = rotateReadouts().first { $0.module == module }!
+  mutate(&item)
+  let view = RotateSlotView()
+  view.appearance = NSAppearance(named: appearance)
+  view.readouts = [item]
+  view.bands = [:]
+  view.tick(now: 0, clockOnly: false)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  return view
 }
 
-@Test @MainActor func rotateCutIsReleasedWhenTheItemLeavesItsWindow() throws {
-  let view = slotView(appearance: .aqua)
-  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
-  let cover = try #require(view.cutCover)
-  #expect(cover.layer?.animation(forKey: RotateCutFrameView.animationKey) != nil)
-  view.viewWillMove(toWindow: nil)
-  #expect(!view.isCutting)
-  #expect(cover.layer?.animation(forKey: RotateCutFrameView.animationKey) == nil)
-  #expect(cover.layer?.contents == nil)
-  #expect(cover.superview == nil)
+// MARK: - Face coverage
+
+@Test @MainActor func intelligentSlotRendersEveryFaceInLightAndDarkAt1x2x3x() throws {
+  let readouts = rotateReadouts()
+  for (index, module) in readouts.compactMap(\.module).enumerated() {
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      let view = slotView(appearance: appearance, cuts: index)
+      #expect(view.bounds.width > 40)
+      let label = appearance == .aqua ? "light" : "dark"
+      let rep = try render(view, name: "intelligent-\(module.rawValue)-\(label)-2x")
+      #expect(rep.pixelsWide == Int(ceil(view.bounds.width * 2)))
+      #expect(rep.pixelsHigh == 48)
+      #expect(inkPixels(rep) > 30, "\(module.title) \(label)")
+    }
+  }
+  // 1× and 3× pixel sizes and ink for representative faces in both appearances.
+  for module in [Module.cpu, .battery, .network] {
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      let view = faceView(module, appearance: appearance)
+      let label = appearance == .aqua ? "light" : "dark"
+      for scale in [1, 3] as [CGFloat] {
+        let scaled = try render(
+          view, name: "intelligent-\(module.rawValue)-\(label)-\(Int(scale))x", scale: scale)
+        #expect(scaled.pixelsWide == Int(ceil(view.bounds.width * scale)))
+        #expect(scaled.pixelsHigh == Int(24 * scale))
+        #expect(inkPixels(scaled) > 10)
+      }
+    }
+  }
 }
 
-@Test @MainActor func rotateSlotReservesRoomForTheWidestWeatherLabelsAndFahrenheit() throws {
+@Test @MainActor func intelligentSlotRendersEveryFaceWithMissingData() throws {
+  for module in rotateReadouts().compactMap(\.module) {
+    let view = faceView(module) { item in
+      item.value = module == .network ? "↑ —" : "—"
+      item.secondary = module == .network ? "↓ —" : nil
+      item.progress = nil
+      item.values = []
+      item.secondValues = []
+      item.isTemperatureSensor = module == .sensors ? true : item.isTemperatureSensor
+    }
+    // Unavailable current module is still drawn with a dash while skipped by rotation.
+    view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+    let rep = try render(view, name: "intelligent-missing-\(module.rawValue)")
+    #expect(inkPixels(rep) > 10, "\(module.title) missing")
+    #expect(view.spokenSummary().contains("—") || module == .clock)
+  }
+}
+
+@Test @MainActor func intelligentComputeFacesRenderProgressHistoryGapsAndZeros() throws {
+  for module in [Module.cpu, .gpu] {
+    let view = faceView(module) { item in
+      item.value = "0%"
+      item.progress = 0
+      item.values = [nil, 0, 25, nil, 0]
+    }
+    let zero = try render(view, name: "intelligent-\(module.rawValue)-zero")
+    #expect(inkPixels(zero) > 20)
+    let full = faceView(module) { item in
+      item.value = "100%"
+      item.progress = 100
+      item.values = [10, 40, 80, 100]
+    }
+    let fullRep = try render(full, name: "intelligent-\(module.rawValue)-full")
+    #expect(inkPixels(fullRep) > 20)
+    #expect(try png(fullRep) != png(zero))
+  }
+}
+
+@Test @MainActor func intelligentBatteryFaceCoversChargingLowAbsentAndUnavailable() throws {
+  let plain = faceView(.battery)
+  let plainRep = try render(plain, name: "intelligent-battery-18")
+  #expect(inkPixels(plainRep) > 20)
+  let charging = faceView(.battery) { item in
+    item.charging = true
+    item.value = "48%"
+    item.progress = 48
+  }
+  let chargingRep = try render(charging, name: "intelligent-battery-charging")
+  #expect(try png(chargingRep) != png(plainRep))
+  let low = faceView(.battery) { item in
+    item.value = "8%"
+    item.progress = 8
+  }
+  let lowRep = try render(low, name: "intelligent-battery-low")
+  #expect(try png(lowRep) != png(plainRep))
+  let absent = faceView(.battery) { item in
+    item.batteryAbsent = true
+    item.value = "AC"
+    item.progress = nil
+  }
+  let absentRep = try render(absent, name: "intelligent-battery-absent")
+  #expect(inkPixels(absentRep) > 10)
+  #expect(absent.spokenSummary().contains("AC"))
+  #expect(!absent.spokenSummary().contains("percent"))
+  let unavailable = faceView(.battery) { item in
+    item.value = "—"
+    item.progress = nil
+  }
+  let unavailableRep = try render(unavailable, name: "intelligent-battery-unavailable")
+  #expect(inkPixels(unavailableRep) > 10)
+  #expect(unavailable.spokenSummary().contains("—"))
+  // Intelligent ignores the saved battery time/status format when drawing the face.
+  let timeFormat = faceView(.battery) { item in
+    item.style = .text
+    item.value = "1:45"
+    item.secondary = "down"
+    item.progress = 72
+  }
+  #expect(timeFormat.spokenSummary().contains("72 percent"))
+  _ = try render(timeFormat, name: "intelligent-battery-ignores-format")
+}
+
+@Test @MainActor func intelligentNetworkFaceHandlesZerosMissingAndPairedSparkline() throws {
+  let view = faceView(.network) { item in
+    item.value = "↑ 0 B/s"
+    item.secondary = "↓ 0 B/s"
+    item.values = [0, 0, nil, 0]
+    item.secondValues = [nil, 0, 0, 0]
+  }
+  let zeros = try render(view, name: "intelligent-network-zeros")
+  #expect(inkPixels(zeros) > 20)
+  let missing = faceView(.network) { item in
+    item.value = "↑ —"
+    item.secondary = "↓ —"
+    item.values = [nil, nil]
+    item.secondValues = []
+  }
+  let missingRep = try render(missing, name: "intelligent-network-missing")
+  #expect(inkPixels(missingRep) > 10)
+  #expect(missing.spokenSummary().contains("—"))
+  let oneWay = faceView(.network) { item in
+    item.value = "↑ 1.0 KB/s"
+    item.secondary = "↓ —"
+  }
+  #expect(inkPixels(try render(oneWay, name: "intelligent-network-one-way")) > 10)
+}
+
+@Test @MainActor func intelligentSensorFaceSeparatesTemperatureAndOtherUnits() throws {
+  let temperature = faceView(.sensors)
+  let temperatureRep = try render(temperature, name: "intelligent-sensor-temperature")
+  #expect(inkPixels(temperatureRep) > 20)
+  let fahrenheit = faceView(.sensors) { item in
+    item.value = "126°"
+  }
+  #expect(try png(render(fahrenheit, name: "intelligent-sensor-fahrenheit")) != png(temperatureRep))
+  for (label, value) in [("FAN", "1200 rpm"), ("PWR", "6.8W"), ("VOLT", "1.2V"), ("AMP", "2.4A")] {
+    let view = faceView(.sensors) { item in
+      item.label = label
+      item.value = value
+      item.progress = nil
+      item.isTemperatureSensor = false
+      item.values = []
+    }
+    let rep = try render(view, name: "intelligent-sensor-\(label.lowercased())")
+    #expect(inkPixels(rep) > 10, "\(label)")
+    let missing = faceView(.sensors) { item in
+      item.label = label
+      item.value = "—"
+      item.progress = nil
+      item.isTemperatureSensor = false
+    }
+    #expect(
+      inkPixels(try render(missing, name: "intelligent-sensor-\(label.lowercased())-missing")) > 10)
+  }
+}
+
+@Test @MainActor func intelligentClockFacePreservesCustomDialAndCalendarContent() throws {
+  let defaultView = faceView(.clock)
+  let defaultRep = try render(defaultView, name: "intelligent-clock-default")
+  #expect(inkPixels(defaultRep) > 20)
+  let reading = try #require(ClockDialReading(hour: 10, minute: 8, second: 31))
+  let content = ClockMenuContent(
+    first: ClockMenuLine([.text("FRI "), .dial(reading)]),
+    second: ClockMenuLine([.calendar(8), .text(" 10:08")]))
+  let custom = faceView(.clock) { item in
+    item.label = "Local"
+    item.value = content.first.text
+    item.secondary = content.second?.text
+    item.clock = content
+  }
+  let customRep = try render(custom, name: "intelligent-clock-custom")
+  #expect(inkPixels(customRep) > 20)
+  #expect(try png(customRep) != png(defaultRep))
+  let singleLine = faceView(.clock) { item in
+    item.clock = ClockMenuContent(first: ClockMenuLine([.text("12:41")]), second: nil)
+  }
+  #expect(inkPixels(try render(singleLine, name: "intelligent-clock-single-line")) > 10)
+}
+
+@Test @MainActor func intelligentWeatherFacePreservesEveryStatusLabelWithoutFakeData() throws {
+  let labels = [
+    "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
+    "Mostly clear", "Partly cloudy", "Cloudy", "Foggy", "Thunderstorms", "Sleet", "Snowy",
+    "Rainy",
+  ]
+  #expect(Set(labels).isSubset(of: Set(RotateSlotView.weatherLabelTemplates)))
+  for label in [
+    "Off", "Set location", "Updating", "Unavailable", "Partly cloudy",
+    "Thunderstorms",
+  ] {
+    let view = faceView(.weather) { item in
+      item.label = label
+      item.value = "—"
+      item.symbol = label == "Off" ? "questionmark.circle" : "cloud.sun"
+    }
+    let rep = try render(
+      view,
+      name: "intelligent-weather-\(label.replacingOccurrences(of: " ", with: "-").lowercased())")
+    #expect(inkPixels(rep) > 10, "\(label)")
+  }
+  let hot = faceView(.weather) { item in
+    item.label = "Sunny"
+    item.value = "104°F"
+    item.symbol = "sun.max"
+  }
+  #expect(inkPixels(try render(hot, name: "intelligent-weather-fahrenheit")) > 10)
+}
+
+// MARK: - Fixed width and rotation
+
+@Test @MainActor func intelligentSlotKeepsOneFixedWidthAcrossTheWholeCycle() throws {
+  let view = slotView(appearance: .aqua)
+  let width = view.preferredWidth
+  for cut in 1...10 {
+    view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
+    view.interruptCut()
+    #expect(view.preferredWidth == width)
+  }
+  let attention = slotView(appearance: .aqua, bands: rotateBands())
+  let attentionWidth = attention.preferredWidth
+  for cut in 1...6 {
+    attention.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
+    attention.interruptCut()
+    #expect(attention.preferredWidth == attentionWidth)
+  }
+}
+
+@Test @MainActor func intelligentSlotWidthStaysFixedWhenValuesChange() throws {
+  let view = slotView(appearance: .aqua)
+  let width = view.preferredWidth
+  #expect(width >= CGFloat(RotateSlotMetrics.railReserve) + RotateSlotView.minimumFaceWidth)
+  for (module, value) in [
+    (Module.cpu, "9%"), (.cpu, "100%"), (.memory, "7%"), (.memory, "100%"), (.gpu, "100%"),
+    (.disks, "100%"), (.battery, "100%"), (.sensors, "100°"), (.weather, "-12°"),
+    (.clock, "9:05"),
+  ] {
+    var readouts = view.readouts
+    let index = try #require(readouts.firstIndex { $0.module == module })
+    readouts[index].value = value
+    view.readouts = readouts
+    #expect(view.preferredWidth == width, "\(module) \(value)")
+  }
+  var readouts = view.readouts
+  let network = try #require(readouts.firstIndex { $0.module == .network })
+  readouts[network].value = "↑ 999 MB/s"
+  readouts[network].secondary = "↓ 1.0 KB/s"
+  view.readouts = readouts
+  #expect(view.preferredWidth == width)
+}
+
+@Test @MainActor func intelligentSlotReservesTemplatesNotCurrentValuesAndCustomClockMayWiden()
+  throws
+{
+  let view = RotateSlotView()
+  view.readouts = [rotateReadouts()[0]]
+  let width = view.preferredWidth
+  let rail = CGFloat(RotateSlotMetrics.railReserve)
+  let trailing = CGFloat(RotateSlotMetrics.trailingPadding)
+  #expect(width >= rail + RotateSlotView.minimumFaceWidth + trailing)
+  var wide = view.readouts
+  wide[0].value = "100%"
+  view.readouts = wide
+  #expect(view.preferredWidth == width)
+  // A custom clock longer than its template can still widen the slot, as before.
+  let long = ClockMenuContent(
+    first: ClockMenuLine([.text("Wednesday 2026-12-16 12:41:59 PM")]), second: nil)
+  var clock = MenuBarReadout(
+    label: "Local", value: long.first.text, secondary: nil, style: .stacked)
+  clock.module = .clock
+  clock.clock = long
+  view.readouts = [clock]
+  #expect(view.preferredWidth > width)
+}
+
+@Test @MainActor func intelligentSlotReservesRoomForWidestWeatherLabelsAndFahrenheit() throws {
   let view = slotView(appearance: .aqua)
   let width = view.preferredWidth
   for (label, value) in [
@@ -209,7 +380,6 @@ private func inkPixels(_ image: CGImage) -> Int {
     view.readouts = readouts
     #expect(view.preferredWidth == width, "\(label) \(value)")
   }
-  // Every label the real readout can produce fits the reserved column.
   var settings = Settings()
   settings.weather.enabled = true
   settings.weather.source = .manual
@@ -236,7 +406,129 @@ private func inkPixels(_ image: CGImage) -> Int {
   }
 }
 
-@Test @MainActor func rotatePowerLowFaceSurvivesAFailedReadWhileTheBandIsElevated() throws {
+// MARK: - Anomalies, rail, manual switching and accessibility
+
+@Test @MainActor func intelligentSlotEntersAttentionModeAndRotatesAnomaliesHighestFirst() throws {
+  let view = slotView(appearance: .aqua, bands: rotateBands())
+  // Sensors is the high anomaly; CPU and Power are mid-high in menu-bar order.
+  #expect(view.spokenSummary().hasPrefix("Sensors 52 degrees, 6 of 9"))
+  #expect(
+    view.spokenSummary().contains(
+      "Attention: Sensors thermal state Critical, 52 degrees; CPU utilization elevated, 23 percent; Power battery low, 18 percent."
+    ))
+  _ = try render(view, name: "intelligent-attention-sensors")
+  view.tick(now: 4, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 9"))
+  _ = try render(view, name: "intelligent-attention-cpu")
+  view.tick(now: 8, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Power 18 percent, 7 of 9"))
+  _ = try render(view, name: "intelligent-attention-power")
+}
+
+@Test @MainActor func intelligentSlotPreemptsANormalReadoutOnTheNextTickAndRecovers() throws {
+  let view = slotView(appearance: .aqua)
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 9"))
+  // Anomaly appears at tick 1 while CPU is showing: preempts immediately.
+  view.bands = [.sensors: .high]
+  view.tick(now: 1, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Sensors 52 degrees, 6 of 9"))
+  // Recovery to no bands resumes normal rotation from the readout on screen: before the
+  // dwell it stays on Sensors, then advances in menu-bar order to Power.
+  view.bands = [:]
+  view.tick(now: 2, clockOnly: false)
+  #expect(view.spokenSummary().hasPrefix("Sensors 52 degrees, 6 of 9"))
+  view.tick(now: 5, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Power 18 percent, 7 of 9"))
+}
+
+@Test @MainActor func intelligentSlotScrollBrowsesAllReadoutsAndHoldsWhileHovered() throws {
+  let view = slotView(
+    appearance: .aqua, bands: [.sensors: .high, .battery: .midHigh])
+  // Attention starts on Sensors (highest anomaly), but manual browsing covers CPU too.
+  view.hovered = true
+  let start = view.spokenSummary()
+  #expect(start.hasPrefix("Sensors 52 degrees, 6 of 9"))
+  // Scroll down (negative delta) = next available: Power, Clock, Weather, CPU wrap.
+  #expect(
+    view.handleScroll(
+      deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 1, now: 1))
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Power 18 percent, 7 of 9"))
+  // Scroll up = previous.
+  #expect(
+    view.handleScroll(
+      deltaY: 1, precise: false, phase: .none, momentum: false, timestamp: 2, now: 2))
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Sensors 52 degrees, 6 of 9"))
+  // Step to CPU (normal readout) through the cycle: prev from Sensors = Network, Disks, GPU,
+  // Memory, CPU.
+  for step in 3...7 {
+    #expect(
+      view.handleScroll(
+        deltaY: 1, precise: false, phase: .none, momentum: false, timestamp: Double(step),
+        now: Double(step)))
+    view.interruptCut()
+  }
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 9"))
+  // While hovered, anomaly preemption cannot yank the manual selection away.
+  view.tick(now: 100, clockOnly: false)
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 9"))
+  // Hover exit resumes anomaly priority on the next tick.
+  view.hovered = false
+  view.tick(now: 101, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Sensors 52 degrees, 6 of 9"))
+}
+
+@Test @MainActor func intelligentSlotScrollResetsTheDwellTimer() throws {
+  let view = slotView(appearance: .aqua)
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 9"))
+  view.hovered = true
+  #expect(
+    view.handleScroll(
+      deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 1.5, now: 1.5))
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Memory 58 percent, 2 of 9"))
+  view.hovered = false
+  // Less than a dwell after the manual switch: no automatic cut yet.
+  view.tick(now: 4.0, clockOnly: false)
+  #expect(view.spokenSummary().hasPrefix("Memory 58 percent, 2 of 9"))
+  view.tick(now: 5.5, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("GPU 12 percent, 3 of 9"))
+}
+
+@Test @MainActor func intelligentSlotSpokenSummaryListsElevatedBandWordsHighFirst() throws {
+  var readouts = rotateReadouts()
+  readouts.removeAll { $0.module == .battery }
+  let view = RotateSlotView()
+  view.readouts = readouts
+  view.bands = [.sensors: .midHigh]
+  view.tick(now: 0, clockOnly: false)
+  let summary = view.spokenSummary()
+  #expect(summary.hasPrefix("Sensors 52 degrees, 6 of 8"))
+  #expect(summary.contains("Sensors thermal state elevated"))
+  #expect(!summary.contains("Fair"))
+  // Multiple elevated readouts list high severity before mid-high, in menu-bar order.
+  let mixed = RotateSlotView()
+  mixed.readouts = rotateReadouts()
+  mixed.bands = [.cpu: .midHigh, .disks: .high, .sensors: .midHigh]
+  mixed.tick(now: 0, clockOnly: false)
+  let text = mixed.spokenSummary()
+  #expect(text.hasPrefix("Disks 62 percent, 4 of 9"))
+  let attention = try #require(text.range(of: "Attention: "))
+  let ordered = String(text[attention.upperBound...])
+  let disks = try #require(ordered.range(of: "Disks almost out of space"))
+  let cpu = try #require(ordered.range(of: "CPU utilization elevated"))
+  let sensors = try #require(ordered.range(of: "Sensors thermal state elevated"))
+  #expect(disks.lowerBound < cpu.lowerBound && cpu.lowerBound < sensors.lowerBound)
+}
+
+@Test @MainActor func intelligentPowerLowFaceAndBatterySourceDecisionsSurvive() throws {
   let view = RotateSlotView()
   var readouts = rotateReadouts()
   let index = try #require(readouts.firstIndex { $0.module == .battery })
@@ -244,45 +536,127 @@ private func inkPixels(_ image: CGImage) -> Int {
   view.readouts = readouts
   view.bands = [.battery: .none]
   #expect(!view.powerLowFace(for: .battery))
-  // A failed battery read keeps the band raised: the low face stays with it.
   view.bands = [.battery: .midHigh]
   #expect(view.powerLowFace(for: .battery))
   view.bands = [.battery: .high]
   #expect(view.powerLowFace(for: .battery))
-  // Other modules never take the Power face.
   view.bands = [.cpu: .high]
   #expect(!view.powerLowFace(for: .battery) && !view.powerLowFace(for: .cpu))
+
+  func powerReadout(percent: Double, externalPower: Bool, charging: Bool) -> MenuBarReadout {
+    var snapshot = Snapshot()
+    snapshot.batteries = [
+      BatteryReading(
+        name: "InternalBattery-0", percent: percent, charging: charging,
+        externalPower: externalPower, minutesRemaining: nil, cycles: nil, health: nil,
+        watts: nil)
+    ]
+    return MenuBarReadout.make(
+      module: .battery, snapshot: snapshot, settings: Settings(), history: [])
+  }
+  #expect(powerReadout(percent: 18, externalPower: false, charging: false).powerLowFace)
+  #expect(!powerReadout(percent: 8, externalPower: true, charging: false).powerLowFace)
+  #expect(!powerReadout(percent: 8, externalPower: true, charging: true).powerLowFace)
+  #expect(!powerReadout(percent: 60, externalPower: false, charging: false).powerLowFace)
 }
 
-@Test @MainActor func rotateAppDelegatePushesPopoverOpenAndCloseToTheSlot() throws {
+// MARK: - Click routing, popover and cut lifecycle
+
+@Test @MainActor func intelligentSlotClicksOpenTheCurrentlyDisplayedModule() throws {
+  let view = slotView(appearance: .aqua)
+  #expect(view.segments.count == 1)
+  #expect(view.segments.first?.module == .cpu)
+  #expect(view.routedModule == .cpu)
+  for x in [CGFloat(0), 3, view.bounds.width - 1] {
+    #expect(view.module(at: x) == .cpu)
+  }
+  // Rotation updates the click target with the readout on screen.
+  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
+  view.interruptCut()
+  #expect(view.module(at: 4) == .memory)
+  #expect(view.segments.first?.module == .memory)
+  // Unavailable current module routes to the first available safe fallback.
+  view.readouts = rotateReadouts().map { item in
+    var value = item
+    if item.module == .memory || item.module == .cpu { value.value = "—" }
+    return value
+  }
+  #expect(view.routedModule == .gpu)
+  #expect(view.module(at: 4) == .gpu)
+}
+
+@Test @MainActor func intelligentControllerRoutesItsSingleItemToTheCurrentReadout() throws {
   _ = NSApplication.shared
-  let screen = try #require(NSScreen.main).frame
-  let window = NSWindow(
-    contentRect: .init(x: screen.minX + 100, y: screen.maxY - 110, width: 300, height: 60),
-    styleMask: [.titled], backing: .buffered, defer: false)
-  window.isReleasedWhenClosed = false
-  window.orderFrontRegardless()
   let slot = slotView(appearance: .aqua)
-  let button = NSButton(frame: .init(x: 20, y: 20, width: slot.preferredWidth, height: 24))
+  let button = NSButton(frame: .init(x: 0, y: 0, width: slot.preferredWidth, height: 24))
   slot.frame = button.bounds
   button.addSubview(slot)
-  window.contentView?.addSubview(button)
-  let items = StatusItemController(
+  let rotating = StatusItemController(
     targets: [.init(module: .overview, button: button, readout: slot)], rotating: true)
-  let app = AppDelegate(
-    statusItems: items, popoverInteraction: PopoverInteraction(),
-    clickTrace: MenuBarClickTrace(environment: [:]))
-  defer {
-    app.popoverInteraction.stop()
-    app.popover?.close()
-    window.close()
+  #expect(rotating.isCombined && rotating.isRotating)
+  #expect(rotating.targets.map(\.module) == [.cpu])
+  slot.tick(now: RotateAdvancer.dwell, clockOnly: false)
+  slot.interruptCut()
+  #expect(rotating.targets.map(\.module) == [.memory])
+  let combined = StatusItemController(
+    targets: [.init(module: .cpu, button: button, readout: slot)], combined: true)
+  #expect(!combined.isRotating)
+  #expect(combined.targets.map(\.module) == [.cpu])
+}
+
+@Test @MainActor func intelligentSlotCutsNeverEndBlankAndInterruptToEndState() throws {
+  let view = slotView(appearance: .aqua)
+  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
+  let cover = try #require(view.cutCover)
+  let layer = try #require(cover.layer)
+  let animation = try #require(
+    layer.animation(forKey: RotateCutFrameView.animationKey) as? CAKeyframeAnimation)
+  let values = try #require(animation.values)
+  let keyTimes = try #require(animation.keyTimes)
+  #expect(keyTimes.count == values.count + 1)
+  #expect(keyTimes.first?.doubleValue == 0 && keyTimes.last?.doubleValue == 1)
+  #expect(zip(keyTimes, keyTimes.dropFirst()).allSatisfy { $0.doubleValue < $1.doubleValue })
+  let end = try #require(cgImage(layer.contents))
+  let lastFrame = try #require(cgImage(values.last))
+  for (index, value) in values.enumerated() {
+    let frame = try #require(cgImage(value))
+    #expect(inkPixels(frame) > 30, "frame \(index)")
+    #expect(frame.width == end.width && frame.height == end.height)
+    #expect(frame.width == Int(ceil(view.bounds.width * (CGFloat(end.width) / view.bounds.width))))
   }
-  #expect(!slot.popoverOpen)
-  app.activateStatusButton(button, event: nil)
-  let popover = try #require(app.popover)
-  #expect(popover.isShown && slot.popoverOpen)
-  popover.close()
-  #expect(!popover.isShown && !slot.popoverOpen)
+  #expect(end.width == lastFrame.width && end.height == lastFrame.height)
+  #expect(inkPixels(end) == inkPixels(lastFrame))
+  cover.animationDidStop(animation, finished: true)
+  #expect(!view.isCutting && view.cutCover == nil)
+  #expect(!view.subviews.contains { $0 is RotateCutFrameView })
+  #expect(inkPixels(try render(view, name: "intelligent-after-cut-finished")) > 20)
+}
+
+@Test @MainActor func intelligentCutFramesRenderBothFacesForEveryCut() throws {
+  let view = slotView(appearance: .darkAqua)
+  let readouts = view.readouts
+  let modules = readouts.compactMap(\.module)
+  for index in 0..<modules.count {
+    let cut = RotateCut(
+      from: modules[index], to: modules[(index + 1) % modules.count],
+      wraps: index == modules.count - 1)
+    let frames = try #require(view.renderCutFrames(cut, scale: 2))
+    #expect(
+      frames.count == (cut.wraps ? RotateSlotView.wrapFrames : RotateSlotView.advanceFrames) + 1)
+    #expect(frames.allSatisfy { inkPixels($0) > 20 })
+  }
+}
+
+@Test @MainActor func intelligentCutIsReleasedWhenTheItemLeavesItsWindow() throws {
+  let view = slotView(appearance: .aqua)
+  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
+  let cover = try #require(view.cutCover)
+  #expect(cover.layer?.animation(forKey: RotateCutFrameView.animationKey) != nil)
+  view.viewWillMove(toWindow: nil)
+  #expect(!view.isCutting)
+  #expect(cover.layer?.animation(forKey: RotateCutFrameView.animationKey) == nil)
+  #expect(cover.layer?.contents == nil)
+  #expect(cover.superview == nil)
 }
 
 @Test @MainActor func rotateControllerPushesTheDropdownToTheSlotAtOnce() throws {
@@ -314,7 +688,40 @@ private func inkPixels(_ image: CGImage) -> Int {
   other.setPopoverOpen(true)
 }
 
-@Test @MainActor func rotateControllerResetsItsBandsWhenTheLayoutChanges() throws {
+@Test @MainActor func rotateAppDelegatePushesPopoverOpenAndCloseToTheSlot() throws {
+  _ = NSApplication.shared
+  let screen = try #require(NSScreen.main).frame
+  let window = NSWindow(
+    contentRect: .init(x: screen.minX + 100, y: screen.maxY - 110, width: 300, height: 60),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.orderFrontRegardless()
+  let slot = slotView(appearance: .aqua)
+  let button = NSButton(frame: .init(x: 20, y: 20, width: slot.preferredWidth, height: 24))
+  slot.frame = button.bounds
+  button.addSubview(slot)
+  window.contentView?.addSubview(button)
+  let items = StatusItemController(
+    targets: [.init(module: .overview, button: button, readout: slot)], rotating: true)
+  let app = AppDelegate(
+    statusItems: items, popoverInteraction: PopoverInteraction(),
+    clickTrace: MenuBarClickTrace(environment: [:]))
+  defer {
+    app.popoverInteraction.stop()
+    app.popover?.close()
+    window.close()
+  }
+  #expect(!slot.popoverOpen)
+  app.activateStatusButton(button, event: nil)
+  let popover = try #require(app.popover)
+  #expect(popover.isShown && slot.popoverOpen)
+  // Keyboard/VoiceOver activation opens the currently displayed module, not Overview.
+  #expect(app.detail?.selected == .cpu)
+  popover.close()
+  #expect(!popover.isShown && !slot.popoverOpen)
+}
+
+@Test @MainActor func rotateControllerResetsItsBandsAndRotationWhenTheLayoutChanges() throws {
   _ = NSApplication.shared
   let slot = slotView(appearance: .aqua)
   let button = NSButton(frame: .init(x: 0, y: 0, width: slot.preferredWidth, height: 24))
@@ -340,11 +747,12 @@ private func inkPixels(_ image: CGImage) -> Int {
   tick(10)
   #expect(controller.rotateBands[.cpu] == .high)
   // Hours in another layout, then back: the old band must not show, and the old onset must
-  // not skip the sustained wait.
+  // not skip the sustained wait. Rotation also restarts from the first available readout.
   controller.applyLayout(.separate)
   #expect(controller.rotateBands.isEmpty && !controller.isRotating)
   controller.applyLayout(.rotate)
   #expect(controller.isRotating && controller.rotateBands.isEmpty)
+  #expect(slot.spokenSummary().hasPrefix("CPU 23 percent"))
   tick(10_000)
   #expect(controller.rotateBands[.cpu] == RotateBand.none)
   tick(10_009)
@@ -356,137 +764,130 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(controller.rotateBands[.cpu] == .high)
 }
 
-@Test @MainActor func rotatePowerLowFaceFollowsTheBatteryPowerSourceNotTheChargingState() throws {
-  func powerReadout(percent: Double, externalPower: Bool, charging: Bool) -> MenuBarReadout {
-    var snapshot = Snapshot()
-    snapshot.batteries = [
-      BatteryReading(
-        name: "InternalBattery-0", percent: percent, charging: charging,
-        externalPower: externalPower, minutesRemaining: nil, cycles: nil, health: nil,
-        watts: nil)
-    ]
-    return MenuBarReadout.make(
-      module: .battery, snapshot: snapshot, settings: Settings(), history: [])
-  }
-  // On battery at or below 20%: low face.
-  #expect(powerReadout(percent: 18, externalPower: false, charging: false).powerLowFace)
-  // On AC and not charging (or full) at a low level: the normal face.
-  #expect(!powerReadout(percent: 8, externalPower: true, charging: false).powerLowFace)
-  #expect(!powerReadout(percent: 8, externalPower: true, charging: true).powerLowFace)
-  // On battery above 20%: the normal face.
-  #expect(!powerReadout(percent: 60, externalPower: false, charging: false).powerLowFace)
-
-  // The view takes the face from the readout; only an elevated Power band (which needs an
-  // on-battery reading) keeps the low face when the readout no longer carries it.
-  let view = RotateSlotView()
-  var readouts = rotateReadouts()
-  let index = try #require(readouts.firstIndex { $0.module == .battery })
-  view.readouts = readouts
-  view.bands = [.battery: .midHigh]
-  #expect(view.powerLowFace(for: .battery))
-  readouts[index].powerLowFace = false
-  view.readouts = readouts
-  #expect(view.powerLowFace(for: .battery))
-  view.bands = [:]
-  #expect(!view.powerLowFace(for: .battery))
-  #expect(!view.powerLowFace(for: .cpu))
-}
-
-@Test @MainActor func rotateSlotSpeaksPositionAndEveryElevatedReadout() throws {
-  let attention =
-    "Attention: Sensors thermal state Critical, 52 degrees; CPU utilization elevated, 23 percent; Power battery low, 18 percent."
+@Test @MainActor func intelligentSlotTooltipsExposeScrollAndCurrentModule() throws {
   #expect(
-    slotView(appearance: .aqua, cuts: 2).spokenSummary() == "GPU 12 percent, 3 of 9. \(attention)")
-  // The first readout has an empty top row and the same attention list.
-  #expect(slotView(appearance: .aqua).spokenSummary() == "CPU 23 percent, 1 of 9. \(attention)")
-  // The wrap returns to the first readout.
+    StatusItemController.intelligentToolTip(module: .cpu, paused: false)
+      == "TinyStats — click for CPU details; scroll to switch; right-click for options")
   #expect(
-    slotView(appearance: .aqua, cuts: 9).spokenSummary() == "CPU 23 percent, 1 of 9. \(attention)")
-  // Unavailable readouts are skipped and get no position.
-  var missing = rotateReadouts()
-  missing[1].value = "—"
-  let view = RotateSlotView()
-  view.appearance = NSAppearance(named: .aqua)
-  view.readouts = missing
-  view.bands = rotateBands()
-  view.tick(now: 0, clockOnly: false)
-  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
-  #expect(view.spokenSummary() == "CPU 23 percent, 1 of 8. \(attention)")
+    StatusItemController.intelligentToolTip(module: .battery, paused: true)
+      .contains("paused")
+      && StatusItemController.intelligentToolTip(module: .battery, paused: true).contains(
+        "Power details")
+  )
+  #expect(
+    StatusItemController.intelligentHelp(module: .memory)
+      == "Scroll over the item to switch readouts; click for Memory details; right-click for options."
+  )
 }
 
-@Test @MainActor func rotateSlotClicksOpenTheOverviewFromEverywhere() throws {
-  let view = slotView(appearance: .aqua)
-  #expect(view.segments.count == 1)
-  #expect(view.segments.first?.module == .overview)
-  for x in [CGFloat(0), 3, view.bounds.width - 1] {
-    #expect(view.module(at: x) == .overview)
-  }
-}
-
-@Test @MainActor func rotateControllerRoutesItsSingleItemToTheOverview() throws {
+@Test @MainActor func intelligentAppDelegateConsumesScrollOnlyOverTheStatusItem() throws {
   _ = NSApplication.shared
-  let renderer = MenuBarReadoutView()
-  renderer.readouts = [Module.cpu, .memory].map {
-    MenuBarStyleExample.readout(module: $0, style: .stacked, settings: Settings())
+  let screen = try #require(NSScreen.main).frame
+  let window = NSWindow(
+    contentRect: .init(x: screen.minX + 100, y: screen.maxY - 110, width: 300, height: 60),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.orderFrontRegardless()
+  let slot = RotateSlotView()
+  slot.readouts = rotateReadouts().filter { $0.module == .cpu || $0.module == .memory }
+  slot.tick(now: 0, clockOnly: false)
+  slot.frame = .init(x: 0, y: 0, width: slot.preferredWidth, height: 24)
+  let button = NSButton(frame: .init(x: 20, y: 20, width: slot.preferredWidth, height: 24))
+  slot.frame = button.bounds
+  button.addSubview(slot)
+  window.contentView?.addSubview(button)
+  window.layoutIfNeeded()
+  var settings = Settings()
+  settings.layout = .rotate
+  settings.readouts = [.cpu, .memory]
+  let items = StatusItemController(
+    targets: [.init(module: .overview, button: button, readout: slot)], rotating: true)
+  let app = AppDelegate(
+    statusItems: items, popoverInteraction: PopoverInteraction(), settings: settings,
+    clickTrace: MenuBarClickTrace(environment: [:]))
+  defer {
+    app.popoverInteraction.stop()
+    window.close()
   }
-  let button = NSButton(frame: .init(x: 0, y: 0, width: renderer.preferredWidth, height: 24))
-  renderer.frame = button.bounds
-  button.addSubview(renderer)
-  let rotating = StatusItemController(
-    targets: [.init(module: .cpu, button: button, readout: renderer)], rotating: true)
-  #expect(rotating.isCombined && rotating.isRotating)
-  // Keyboard/VoiceOver activation and every click open the overall summary.
-  #expect(rotating.targets.map(\.module) == [.overview])
-  let combined = StatusItemController(
-    targets: [.init(module: .cpu, button: button, readout: renderer)], combined: true)
-  #expect(!combined.isRotating)
-  #expect(combined.targets.map(\.module) == [.cpu])
+  let point = window.convertPoint(
+    toScreen: button.convert(.init(x: button.bounds.midX, y: button.bounds.midY), to: nil))
+  #expect(PopoverInteraction.screenRect(of: button)?.contains(point) == true)
+  #expect(slot.spokenSummary().hasPrefix("CPU 23 percent"))
+  #expect(
+    app.handleStatusScroll(
+      deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 1,
+      screenPoint: point))
+  slot.interruptCut()
+  #expect(slot.spokenSummary().hasPrefix("Memory 58 percent"))
+  // Scrolling elsewhere in the app passes through and never switches the item.
+  #expect(
+    !app.handleStatusScroll(
+      deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 2,
+      screenPoint: .init(x: point.x - 600, y: point.y - 400)))
+  #expect(slot.spokenSummary().hasPrefix("Memory 58 percent"))
+  // In Separate/One the Intelligent handler never consumes scrolling.
+  var separate = settings
+  separate.layout = .separate
+  let plainItems = StatusItemController(
+    targets: [.init(module: .overview, button: button, readout: slot)], rotating: true)
+  let plainApp = AppDelegate(
+    statusItems: plainItems, popoverInteraction: PopoverInteraction(), settings: separate,
+    clickTrace: MenuBarClickTrace(environment: [:]))
+  defer { plainApp.popoverInteraction.stop() }
+  #expect(
+    !plainApp.handleStatusScroll(
+      deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 3,
+      screenPoint: point))
 }
 
-@Test @MainActor func rotateSlotCutsAreBoundedCoverLayersThatInterruptToTheEndState() throws {
-  let view = slotView(appearance: .aqua)
-  view.tick(now: RotateAdvancer.dwell, clockOnly: false)
-  // The cut plays on a cover layer; the resting drawing beneath stays hidden.
-  #expect(view.subviews.contains { $0 is RotateCutFrameView })
-  view.interruptCut()
-  #expect(!view.subviews.contains { $0 is RotateCutFrameView })
-  #expect(view.spokenSummary().hasPrefix("Memory 58 percent, 2 of 9"))
-  _ = try render(view, name: "rotate-after-cut")
-  // Opening the dropdown mid-cut jumps to the end state.
-  view.tick(now: 2 * RotateAdvancer.dwell, clockOnly: false)
-  view.popoverOpen = true
-  #expect(!view.subviews.contains { $0 is RotateCutFrameView })
-  // Frozen while open: further ticks do not advance the rotation.
-  for _ in 0..<5 {
-    view.tick(now: 40 * RotateAdvancer.dwell, clockOnly: false)
-  }
-  #expect(view.spokenSummary().hasPrefix("GPU 12 percent, 3 of 9"))
-  // Clock-only deliveries refresh text without advancing.
-  let frozen = view.spokenSummary()
-  view.tick(now: 80 * RotateAdvancer.dwell, clockOnly: true)
-  #expect(view.spokenSummary() == frozen)
-}
-
-/// Immediate-mode glyph sheet proving every face of the round-6c family draws ink.
-@MainActor private final class RotateGlyphGallery: NSView {
-  override func draw(_ dirtyRect: NSRect) {
-    let faces: [RotateGlyphs.Glyph] = [
-      .cpu, .gpu, .mem, .ssd, .net, .temp, .bat75, .bat25, .time, .wx,
-    ]
-    var x: CGFloat = 0
-    for face in faces {
-      RotateGlyphs.draw(face, center: .init(x: x + 8, y: 12), size: 13, color: .black)
-      x += 16
+@Test @MainActor func intelligentIncreaseContrastUsesTheNamedLightDarkAndContrastTints() throws {
+  for (name, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+    let appearance = try #require(NSAppearance(named: name))
+    let palette = MenuBarPalette.resolve(appearance)
+    let normal = RotateSlotPalette.resolve(
+      appearance: appearance, palette: palette, increaseContrast: false)
+    let contrast = RotateSlotPalette.resolve(
+      appearance: appearance, palette: palette, increaseContrast: true)
+    #expect(
+      normal.onColor(.midHigh)
+        == SystemStyle.rotateOnMidHigh.color(dark: dark, increaseContrast: false))
+    #expect(
+      normal.onColor(.high) == SystemStyle.rotateOnHigh.color(dark: dark, increaseContrast: false))
+    #expect(
+      contrast.onColor(.midHigh)
+        == SystemStyle.rotateOnMidHigh.color(dark: dark, increaseContrast: true))
+    #expect(
+      contrast.onColor(.high) == SystemStyle.rotateOnHigh.color(dark: dark, increaseContrast: true))
+    #expect(
+      contrast.waitingColor(.midHigh)
+        == SystemStyle.rotateWaitingMidHigh.color(dark: dark, increaseContrast: true))
+    #expect(
+      contrast.waitingColor(.high)
+        == SystemStyle.rotateWaitingHigh.color(dark: dark, increaseContrast: true))
+    #expect(normal.onColor(.midHigh) != contrast.onColor(.midHigh))
+    #expect(normal.waitingColor(.high) != contrast.waitingColor(.high))
+    let view = faceView(.cpu, appearance: name) { item in
+      item.value = "23%"
+      item.progress = 23
     }
+    view.bands = [.cpu: .midHigh]
+    view.increaseContrastOverride = true
+    let rep = try render(view, name: "intelligent-ic-\(dark ? "dark" : "light")")
+    #expect(inkPixels(rep) > 20)
   }
 }
 
-@Test @MainActor func rotateGlyphFamilyDrawsEveryFace() throws {
-  for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-    let gallery = RotateGlyphGallery(
-      frame: .init(x: 0, y: 0, width: 160, height: 24))
-    gallery.appearance = NSAppearance(named: appearance)
-    let rep = try render(gallery, name: "rotate-glyphs-\(appearance.rawValue.lowercased())")
-    #expect(rep.pixelsWide == 320 && rep.pixelsHigh == 48)
+@Test @MainActor func intelligentFacesFillCompactAndTallMenuBarHeightsWithoutResizing() throws {
+  for module in [Module.cpu, .network, .sensors, .battery, .weather] {
+    let view = faceView(module)
+    let width = view.preferredWidth
+    for height in [22.0, 24.0, 37.0] {
+      view.frame = .init(x: 0, y: 0, width: width, height: height)
+      #expect(view.preferredWidth == width)
+      let rep = try render(
+        view, name: "intelligent-\(module.rawValue)-height-\(Int(height))", scale: 2)
+      #expect(rep.pixelsHigh == Int(height * 2))
+      #expect(inkPixels(rep) > 10, "\(module.title) at \(height)")
+    }
   }
 }

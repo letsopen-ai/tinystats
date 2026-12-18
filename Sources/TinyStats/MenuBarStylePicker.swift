@@ -46,6 +46,7 @@ import TinyStatsCore
         result.value = temperature ? (settings.fahrenheit ? "126°" : "52°") : "6.8W"
       }
       result.progress = temperature ? 52 / 120 * 100 : nil
+      result.isTemperatureSensor = temperature
       result.historyMaximum = temperature ? 100 : nil
     case .battery:
       let state = batteryState ?? .draining
@@ -358,6 +359,7 @@ import TinyStatsCore
 @MainActor final class MenuBarStyleHeader: NSView {
   private let identity: NSView
   private let size: NSPopUpButton
+  private let controls: NSStackView
   let tool: NSView?
   private let section: NSView
   private var contentHeight: NSLayoutConstraint!
@@ -366,6 +368,8 @@ import TinyStatsCore
     self.size = size
     self.tool = tool
     let controls = SystemSettingsForm.controls([identity, NSView(), size])
+    self.controls = controls
+    controls.detachesHiddenViews = true
     size.widthAnchor.constraint(equalToConstant: 96).isActive = true
     section = SystemSettingsForm.group([SystemSettingsForm.row("", controls, height: 38)])
     super.init(frame: .zero)
@@ -382,12 +386,21 @@ import TinyStatsCore
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   override var isFlipped: Bool { true }
+  func setStyleControlsHidden(_ hidden: Bool) {
+    guard size.isHidden != hidden else { return }
+    size.isHidden = hidden
+    needsLayout = true
+    superview?.needsLayout = true
+  }
   override func layout() {
     super.layout()
     guard bounds.width > 0 else { return }
     section.frame = .init(x: 0, y: 0, width: bounds.width, height: 38)
     section.layoutSubtreeIfNeeded()
-    guard let tool else { return }
+    guard let tool, !tool.isHidden else {
+      if contentHeight.constant != 38 { contentHeight.constant = 38 }
+      return
+    }
     let leading = identity.convert(identity.bounds, to: self).maxX + 8
     let trailing = size.convert(size.bounds, to: self).minX - 8
     let width = min(tool.fittingSize.width, max(0, bounds.width - 24))

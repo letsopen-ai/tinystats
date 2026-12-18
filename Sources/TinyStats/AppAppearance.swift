@@ -22,7 +22,7 @@ extension AppTheme {
 /// Shared template glyphs: detached native items versus readouts inside a single item.
 @MainActor enum MenuBarLayoutIcons {
   static func control(includeRotate: Bool = false) -> NSSegmentedControl {
-    let titles = includeRotate ? ["Separate", "One", "Rotate"] : ["Separate", "One"]
+    let titles = includeRotate ? ["Separate", "One", "Intelligent"] : ["Separate", "One"]
     let images =
       [image(separate: true), image(separate: false)] + (includeRotate ? [rotateImage()] : [])
     let control = NSSegmentedControl(
@@ -65,8 +65,8 @@ extension AppTheme {
     return image
   }
 
-  /// The Rotate glyph: one slot with the module icon in a leading column between two
-  /// short dot rows, the round-5 layout in miniature.
+  /// The Intelligent glyph: one slot with a slim vertical position rail at the leading
+  /// edge and a full-height face.
   private static func rotateImage() -> NSImage {
     let image = NSImage(size: .init(width: 21, height: 14), flipped: false) { _ in
       NSColor.black.setFill()
@@ -75,15 +75,18 @@ extension AppTheme {
       outline.lineWidth = 1
       outline.stroke()
       NSBezierPath(
-        roundedRect: .init(x: 3, y: 4.75, width: 4.5, height: 4.5), xRadius: 0.75, yRadius: 0.75
+        roundedRect: .init(x: 3.4, y: 4.5, width: 4.6, height: 5), xRadius: 1, yRadius: 1
       ).fill()
-      for (x, y) in [(9.0, 3.4), (12.5, 3.4), (16.0, 3.4), (9.0, 7.6), (12.5, 7.6), (16.0, 7.6)] {
-        NSBezierPath(ovalIn: .init(x: x, y: y, width: 1.8, height: 1.8)).fill()
+      for y in [4.3, 6.4, 8.5] {
+        NSBezierPath(ovalIn: .init(x: 9.4, y: y, width: 1.7, height: 1.7)).fill()
       }
+      NSBezierPath(
+        roundedRect: .init(x: 12.4, y: 4.5, width: 4.8, height: 5), xRadius: 1, yRadius: 1
+      ).stroke()
       return true
     }
     image.isTemplate = true
-    image.accessibilityDescription = "Rotate"
+    image.accessibilityDescription = "Intelligent"
     return image
   }
 }
@@ -99,7 +102,7 @@ extension AppTheme {
     groups: [[MenuBarReadout]], paused: Bool, height: CGFloat, weight: MenuBarWeight = .regular,
     layout: MenuBarLayoutKind = .separate
   ) {
-    // The Rotate slot is its own renderer over the whole single group.
+    // The Intelligent slot is its own renderer over the whole single group.
     let rotating = layout == .rotate && groups.count == 1
     if renderers.count != groups.count || rotating != (renderers.first is RotateSlotView) {
       for renderer in renderers { renderer.removeFromSuperview() }
@@ -128,7 +131,7 @@ extension AppTheme {
     preferredWidth = x
     needsDisplay = true
   }
-  /// Live band evaluation for the static Rotate preview, supplied by the settings host.
+  /// Live band evaluation for the static Intelligent preview, supplied by the settings host.
   var rotatePreviewBands: [Module: RotateBand] = [:] {
     didSet {
       for renderer in renderers {
