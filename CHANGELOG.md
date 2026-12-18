@@ -1,5 +1,17 @@
 # Changelog
 
+# [0.40.0](https://github.com/letsopen-ai/tinystats/compare/v0.39.1...v0.40.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* **menu-bar:** address Intelligent layout review findings ([6142928](https://github.com/letsopen-ai/tinystats/commit/614292889677f84154f4b76d2afa4056c2280d0e))
+
+
+### Features
+
+* **menu-bar:** replace Rotate with approved Intelligent layout ([99e9eea](https://github.com/letsopen-ai/tinystats/commit/99e9eea1b22628bf4c4b10b0b5c4d72f10764df3))
+
 ## [0.39.1](https://github.com/letsopen-ai/tinystats/compare/v0.39.0...v0.39.1) (2026-12-09)
 
 
