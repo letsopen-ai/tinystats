@@ -24,6 +24,8 @@ struct MenuBarReadout {
   var clock: ClockMenuContent?
   var isNetwork = false
   var module: Module? = nil
+  /// Default Time: hour/minute reading for the live trailing analogue dial (nil for custom entries).
+  var clockDial: ClockDialReading? = nil
 
   /// A readout whose current value is missing is skipped by the Intelligent layout: it is
   /// never shown as a fabricated zero and gets no dot.
@@ -67,6 +69,7 @@ struct MenuBarReadout {
     var value = "—"
     var secondary: String?
     var progress: Double?
+    var clockDial: ClockDialReading?
     var temperatureSensor = false
     var key: KeyPath<HistoryPoint, Double?>?
     switch module {
@@ -131,6 +134,7 @@ struct MenuBarReadout {
         Calendar.current.component(.weekday, from: date) - 1
       ].uppercased()
       value = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+      clockDial = ClockDialReading(hour: components.hour, minute: components.minute)
     case .weather:
       let weather = s.weather.filtered(settings: settings.weather)
       label =
@@ -185,7 +189,7 @@ struct MenuBarReadout {
       secondValues: module == .network ? Array(history.suffix(40)).map(\.upload) : [],
       cores: module == .cpu ? s.cpu?.cores ?? [] : [],
       coreKinds: module == .cpu ? s.cpu?.coreKinds ?? [] : [], isNetwork: module == .network,
-      module: module)
+      module: module, clockDial: clockDial)
   }
   private static func rate(_ value: Double?) -> String {
     guard let value, value.isFinite, value >= 0 else { return "—" }
@@ -631,7 +635,7 @@ struct MenuBarReadout {
       }
     }
   }
-  private func drawDial(_ reading: ClockDialReading, in rect: NSRect, color: NSColor) {
+  func drawDial(_ reading: ClockDialReading, in rect: NSRect, color: NSColor) {
     color.setStroke()
     let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
     circle.lineWidth = typography.outlineStroke
@@ -710,12 +714,12 @@ struct MenuBarReadout {
         y: floor(rect.midY - extent.height / 2)),
       withAttributes: attributes)
   }
-  func symbol(_ name: String, in rect: NSRect, color: NSColor) {
+  func symbol(_ name: String, in rect: NSRect, color: NSColor, size: CGFloat = 16) {
     guard let image = typography.symbols[name] else { return }
+    let side = min(size, rect.width, rect.height)
+    guard side > 0 else { return }
     let target = NSRect(
-      x: rect.midX - min(16, rect.width) / 2,
-      y: rect.midY - min(16, rect.height) / 2, width: min(16, rect.width),
-      height: min(16, rect.height))
+      x: floor(rect.midX - side / 2), y: floor(rect.midY - side / 2), width: side, height: side)
     // Tint with a graphics operation instead of allocating a new image on every sample.
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current?.cgContext.beginTransparencyLayer(auxiliaryInfo: nil)

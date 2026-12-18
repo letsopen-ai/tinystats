@@ -54,6 +54,44 @@ import TinyStatsCore
   }
 }
 
+/// Shared geometry for every Intelligent text face: one leading icon column, one
+/// left-aligned two-line text column at a single x origin, and one trailing data-visual
+/// column anchored to the same right edge. Every face and height uses the same row
+/// centers and baseline calculation.
+struct RotateFaceGeometry: Equatable {
+  let iconBox: NSRect
+  let contentOriginX: CGFloat
+  let trailingBox: NSRect
+  let labelCenterY: CGFloat
+  let valueCenterY: CGFloat
+
+  var trailingRightEdge: CGFloat { trailingBox.maxX }
+
+  static func lineHeight(for font: NSFont) -> CGFloat {
+    ceil(font.ascender - font.descender + font.leading)
+  }
+
+  /// Origin y for text drawn with AppKit's lower-left line-box origin, centered on a
+  /// shared row center. Shared by every face so labels and values share baselines.
+  static func originY(centerY: CGFloat, font: NSFont) -> CGFloat {
+    floor(centerY - lineHeight(for: font) / 2)
+  }
+
+  func labelOriginY(for font: NSFont) -> CGFloat {
+    Self.originY(centerY: labelCenterY, font: font)
+  }
+
+  func valueOriginY(for font: NSFont) -> CGFloat {
+    Self.originY(centerY: valueCenterY, font: font)
+  }
+
+  func rowRect(centerY: CGFloat, font: NSFont, width: CGFloat) -> NSRect {
+    NSRect(
+      x: contentOriginX, y: Self.originY(centerY: centerY, font: font), width: width,
+      height: Self.lineHeight(for: font))
+  }
+}
+
 /// The Intelligent layout's single slot: a slim vertical position rail at the leading
 /// edge and one full-height, purpose-built face for the current metric. The slot width
 /// is reserved from every enabled readout's templates and never changes between readouts;
@@ -219,6 +257,26 @@ import TinyStatsCore
   /// values, so the item width stays fixed across readouts and changing readings. A
   /// custom clock's own content can still widen the reserved column.
   static let minimumFaceWidth: CGFloat = 44
+  static let iconColumnWidth: CGFloat = 18
+  static let iconSize: CGFloat = 17
+  static let iconGap: CGFloat = 4
+  static let trailingColumnWidth: CGFloat = 18
+  static let trailingGap: CGFloat = 4
+  static var gridChromeWidth: CGFloat {
+    iconColumnWidth + iconGap + trailingGap + trailingColumnWidth
+  }
+  static let batteryReserveWidth: CGFloat = 48
+
+  static func faceGeometry(in rect: NSRect) -> RotateFaceGeometry {
+    RotateFaceGeometry(
+      iconBox: .init(x: rect.minX, y: rect.minY, width: iconColumnWidth, height: rect.height),
+      contentOriginX: rect.minX + iconColumnWidth + iconGap,
+      trailingBox: .init(
+        x: rect.maxX - trailingColumnWidth, y: rect.minY, width: trailingColumnWidth,
+        height: rect.height),
+      labelCenterY: rect.minY + rect.height * 0.75,
+      valueCenterY: rect.minY + rect.height * 0.25)
+  }
 
   private var faceColumnWidth: CGFloat {
     max(Self.minimumFaceWidth, ceil(readouts.map(reservedFaceWidth).max() ?? 0))
@@ -243,10 +301,15 @@ import TinyStatsCore
       width: faceColumnWidth, height: bounds.height)
   }
 
+  /// Geometry of the face currently on screen (used by alignment regression tests).
+  var currentFaceGeometry: RotateFaceGeometry? {
+    guard currentReadoutIndex != nil else { return nil }
+    return Self.faceGeometry(in: faceRect(in: bounds))
+  }
+
   private var faceValueFont: NSFont { typography.fonts[.standard]! }
   private var faceNetworkFont: NSFont { typography.networkFonts[.standard]! }
   private var faceSmallFont: NSFont { typography.small }
-  private var faceVerticalFont: NSFont { typography.verticalLabelFont }
   private var faceClockFont: NSFont { typography.fonts[.standard]! }
   private var faceBatteryFont: NSFont { typography.batteryCaptionFont }
 
@@ -287,34 +350,39 @@ import TinyStatsCore
     let value = valueTemplateWidth
     switch module {
     case .cpu, .gpu:
-      let letters = ceil(size("U", font: faceVerticalFont).width) + 1
-      // letters + gap2 + capsule9 + gap3 + value + gap3 + sparkline16
-      return letters + 2 + 9 + 3 + value + 3 + 16
+      let label = max(
+        ceil(size("CPU", font: faceSmallFont).width),
+        ceil(size("GPU", font: faceSmallFont).width))
+      return Self.gridChromeWidth + max(label, value)
     case .memory:
-      return 18 + 3 + value
+      return Self.gridChromeWidth + max(ceil(size("MEM", font: faceSmallFont).width), value)
     case .disks:
-      return max(40, ceil(size("SSD", font: faceSmallFont).width) + 4 + value)
+      return Self.gridChromeWidth + max(ceil(size("SSD", font: faceSmallFont).width), value)
     case .battery:
-      return 28 + 2 + 4 + 9
+      return Self.batteryReserveWidth
     case .network:
-      return 16 + 3 + networkFieldWidth
+      return Self.gridChromeWidth + networkFieldWidth
     case .sensors:
       let label = ceil(size("SENSOR", font: faceSmallFont).width)
-      return 10 + 3 + max(label, sensorValueTemplateWidth)
+      return Self.gridChromeWidth + max(label, sensorValueTemplateWidth)
     case .weather:
-      return 16 + 3 + max(weatherLabelWidth, weatherValueTemplateWidth)
+      return Self.gridChromeWidth + max(weatherLabelWidth, weatherValueTemplateWidth)
     case .clock:
+      let defaultWidth = max(
+        ceil(size("00:00", font: faceClockFont).width),
+        ceil(size("WED", font: faceSmallFont).width))
       if let clock = item.clock {
         let content = max(
           clockWidth(clock.first, font: faceClockFont, stacked: true),
           clock.second.map { clockWidth($0, font: faceClockFont, stacked: true) } ?? 0)
-        return max(content, ceil(size("00:00", font: faceClockFont).width))
+        return Self.gridChromeWidth + max(defaultWidth, content)
       }
-      return max(
-        ceil(size("00:00", font: faceClockFont).width),
-        ceil(size("WED", font: faceSmallFont).width))
+      return Self.gridChromeWidth + defaultWidth
     case .overview:
-      return Self.minimumFaceWidth
+      return Self.gridChromeWidth
+        + max(
+          ceil(size("TinyStats", font: faceSmallFont).width),
+          ceil(size("—", font: faceValueFont).width))
     }
   }
 
@@ -442,40 +510,50 @@ import TinyStatsCore
       x: low.x, y: low.y, width: max(0, high.x - low.x), height: max(0, high.y - low.y))
   }
 
-  private enum FaceAlignment { case left, right, center }
+  private func drawText(
+    _ string: String, at origin: NSPoint, font: NSFont, color: NSColor, palette: MenuBarPalette
+  ) {
+    guard !string.isEmpty else { return }
+    var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+    if let shadow = palette.textShadow { attributes[.shadow] = shadow }
+    (string as NSString).draw(at: origin, withAttributes: attributes)
+  }
 
-  private func drawFaceText(
-    _ string: String, in rect: NSRect, font: NSFont, color: NSColor, palette: MenuBarPalette,
-    alignment: FaceAlignment = .left
+  private func drawCenteredText(
+    _ string: String, in rect: NSRect, font: NSFont, color: NSColor, palette: MenuBarPalette
   ) {
     guard !string.isEmpty, rect.width > 0, rect.height > 0 else { return }
     let extent = size(string, font: font)
-    let x: CGFloat =
-      switch alignment {
-      case .left: rect.minX
-      case .right: ceil(rect.maxX - extent.width)
-      case .center: floor(rect.midX - extent.width / 2)
-      }
-    let y = floor(rect.midY - extent.height / 2)
-    var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-    if let shadow = palette.textShadow { attributes[.shadow] = shadow }
-    (string as NSString).draw(at: .init(x: x, y: y), withAttributes: attributes)
+    drawText(
+      string,
+      at: .init(x: floor(rect.midX - extent.width / 2), y: floor(rect.midY - extent.height / 2)),
+      font: font, color: color, palette: palette)
+  }
+
+  /// One shared two-line text block for every text face: both lines start at the exact
+  /// same content x origin and use the shared label/value row centers and baselines.
+  private func drawTwoLineText(
+    top: String, bottom: String, topFont: NSFont, bottomFont: NSFont, topColor: NSColor,
+    bottomColor: NSColor, geometry: RotateFaceGeometry, palette: MenuBarPalette
+  ) {
+    drawText(
+      top, at: .init(x: geometry.contentOriginX, y: geometry.labelOriginY(for: topFont)),
+      font: topFont, color: topColor, palette: palette)
+    drawText(
+      bottom, at: .init(x: geometry.contentOriginX, y: geometry.valueOriginY(for: bottomFont)),
+      font: bottomFont, color: bottomColor, palette: palette)
+  }
+
+  private func drawFaceIcon(
+    _ symbolName: String, in geometry: RotateFaceGeometry, color: NSColor
+  ) {
+    symbol(symbolName, in: geometry.iconBox, color: color, size: Self.iconSize)
   }
 
   private func fillRounded(_ rect: NSRect, radius: CGFloat, color: NSColor) {
     guard rect.width > 0, rect.height > 0 else { return }
     color.setFill()
     NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-  }
-
-  private func strokeRounded(
-    _ rect: NSRect, radius: CGFloat, color: NSColor, lineWidth: CGFloat
-  ) {
-    guard rect.width > 0, rect.height > 0 else { return }
-    color.setStroke()
-    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    path.lineWidth = lineWidth
-    path.stroke()
   }
 
   private func drawDisc(_ center: NSPoint, diameter: Double, fill: NSColor, alpha: Double) {
@@ -490,9 +568,11 @@ import TinyStatsCore
 
   private func drawPauseMarker(palette: MenuBarPalette) {
     guard paused else { return }
-    let rect = NSRect(x: sidePadding, y: 0, width: 12, height: bounds.height)
-    drawFaceText(
-      "Ⅱ", in: rect, font: typography.fonts[.standard]!, color: palette.text, palette: palette)
+    let font = typography.fonts[.standard]!
+    let extent = size("Ⅱ", font: font)
+    drawText(
+      "Ⅱ", at: .init(x: sidePadding, y: floor(bounds.midY - extent.height / 2)), font: font,
+      color: palette.text, palette: palette)
   }
 
   // MARK: - Rail
@@ -564,12 +644,9 @@ import TinyStatsCore
     let band = bands[module] ?? RotateBand.none
     let valueColor = ink.onColor(band)
     switch module {
-    case .cpu:
+    case .cpu, .gpu:
       drawComputeFace(
-        item, letters: "CPU", in: rect, valueColor: valueColor, ink: ink, palette: palette)
-    case .gpu:
-      drawComputeFace(
-        item, letters: "GPU", in: rect, valueColor: valueColor, ink: ink, palette: palette)
+        item, module: module, in: rect, valueColor: valueColor, ink: ink, palette: palette)
     case .memory:
       drawMemoryFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
     case .disks:
@@ -591,67 +668,34 @@ import TinyStatsCore
 
   // MARK: - Faces
 
+  private func sparkRect(in geometry: RotateFaceGeometry, face rect: NSRect) -> NSRect {
+    let height = floor(min(16, max(6, rect.height - 8)))
+    return NSRect(
+      x: geometry.trailingBox.minX, y: floor(rect.midY - height / 2),
+      width: geometry.trailingBox.width, height: height)
+  }
+
+  private func trailingSquareRect(in geometry: RotateFaceGeometry, face rect: NSRect) -> NSRect {
+    let side = min(geometry.trailingBox.width, max(8, rect.height - 6))
+    return NSRect(
+      x: geometry.trailingBox.maxX - side, y: floor(rect.midY - side / 2), width: side,
+      height: side)
+  }
+
   private func drawComputeFace(
-    _ item: MenuBarReadout, letters: String, in rect: NSRect, valueColor: NSColor,
+    _ item: MenuBarReadout, module: Module, in rect: NSRect, valueColor: NSColor,
     ink: RotateSlotPalette, palette: MenuBarPalette
   ) {
-    let letterWidth = ceil(size("U", font: faceVerticalFont).width) + 1
-    let letters = Array(letters)
-    for (index, letter) in letters.enumerated() {
-      let slot = rect.height / CGFloat(letters.count)
-      let top = rect.maxY - CGFloat(index) * slot
-      let box = NSRect(x: rect.minX, y: top - slot, width: letterWidth, height: slot)
-      drawFaceText(
-        String(letter), in: box, font: faceVerticalFont, color: ink.ink, palette: palette,
-        alignment: .center)
-    }
-    let gaugeX = rect.minX + letterWidth + 2
-    let gaugeRect = snapRect(
-      .init(
-        x: gaugeX, y: rect.minY + 2, width: 9, height: max(4, rect.height - 4)))
-    drawCapsuleGauge(item.progress, in: gaugeRect, fill: valueColor, ink: ink.ink, palette: palette)
-    let valueX = gaugeRect.maxX + 3
-    let valueRect = NSRect(
-      x: valueX, y: rect.minY, width: valueTemplateWidth, height: rect.height)
-    drawFaceText(
-      item.value, in: valueRect, font: faceValueFont, color: valueColor, palette: palette,
-      alignment: .right)
-    let sparkX = valueRect.maxX + 3
-    let sparkRect = NSRect(
-      x: sparkX, y: rect.minY + 4, width: max(6, rect.maxX - sparkX),
-      height: max(4, rect.height - 8))
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(module.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
     drawSparkline(
-      item.values, in: sparkRect,
+      item.values, in: sparkRect(in: geometry, face: rect),
       domain: GraphDomain(values: item.values, fixedUpper: item.historyMaximum),
       color: valueColor, ink: ink.ink, palette: palette, dashed: false,
       showUnavailable: true)
-  }
-
-  private func drawCapsuleGauge(
-    _ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor, palette: MenuBarPalette
-  ) {
-    let radius = rect.width / 2
-    let track = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    ink.withAlphaComponent(0.16).setFill()
-    track.fill()
-    if let progress, progress.isFinite {
-      let fraction = CGFloat(min(1, max(0, progress / 100)))
-      if fraction > 0 {
-        NSGraphicsContext.saveGraphicsState()
-        track.addClip()
-        fill.setFill()
-        NSRect(
-          x: rect.minX, y: rect.minY, width: rect.width, height: rect.height * fraction
-        ).fill()
-        NSGraphicsContext.restoreGraphicsState()
-      }
-    }
-    palette.gaugeOutline.setStroke()
-    let outline = NSBezierPath(
-      roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5),
-      yRadius: max(0, radius - 0.5))
-    outline.lineWidth = typography.outlineStroke
-    outline.stroke()
   }
 
   private func drawSparkline(
@@ -661,9 +705,9 @@ import TinyStatsCore
     guard rect.width > 0, rect.height > 0 else { return }
     guard values.contains(where: { $0?.isFinite == true }) else {
       if showUnavailable {
-        drawFaceText(
-          "—", in: rect, font: faceSmallFont, color: ink.withAlphaComponent(0.65), palette: palette,
-          alignment: .center)
+        drawCenteredText(
+          "—", in: rect, font: faceSmallFont, color: ink.withAlphaComponent(0.65),
+          palette: palette)
       }
       return
     }
@@ -692,22 +736,14 @@ import TinyStatsCore
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let diameter = min(18, max(12, rect.height - 6))
-    let ringRect = snapRect(
-      .init(
-        x: rect.minX, y: rect.midY - diameter / 2, width: diameter, height: diameter))
-    drawRing(item.progress, in: ringRect, fill: valueColor, ink: ink.ink)
-    let textX = ringRect.maxX + 3
-    let textWidth = max(0, rect.maxX - textX)
-    let split = rect.height / 2
-    let topRect = NSRect(x: textX, y: rect.midY, width: textWidth, height: split)
-    let bottomRect = NSRect(x: textX, y: rect.minY, width: textWidth, height: split)
-    drawFaceText(
-      item.label, in: topRect, font: faceSmallFont, color: ink.ink, palette: palette,
-      alignment: .right)
-    drawFaceText(
-      item.value, in: bottomRect, font: faceValueFont, color: valueColor, palette: palette,
-      alignment: .right)
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.memory.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    drawRing(
+      item.progress, in: trailingSquareRect(in: geometry, face: rect), fill: valueColor,
+      ink: ink.ink)
   }
 
   private func drawRing(_ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor) {
@@ -735,36 +771,41 @@ import TinyStatsCore
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let barHeight: CGFloat = min(6, max(4, rect.height * 0.25))
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.disks.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    let height: CGFloat = 6
     let barRect = snapRect(
-      .init(x: rect.minX, y: rect.minY + 3, width: rect.width, height: barHeight))
-    let topHeight = max(10, rect.height - barRect.height - 5)
-    let topRect = NSRect(
-      x: rect.minX, y: rect.minY + barRect.height + 4, width: rect.width, height: topHeight)
-    drawFaceText(
-      "SSD", in: topRect, font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
-    drawFaceText(
-      item.value, in: topRect, font: faceValueFont, color: valueColor, palette: palette,
-      alignment: .right)
-    let radius = barRect.height / 2
-    let track = NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius)
-    ink.ink.withAlphaComponent(0.16).setFill()
+      .init(
+        x: geometry.trailingBox.minX, y: floor(rect.midY - height / 2),
+        width: geometry.trailingBox.width, height: height))
+    drawCapacityBar(item.progress, in: barRect, fill: valueColor, ink: ink.ink, palette: palette)
+  }
+
+  private func drawCapacityBar(
+    _ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor, palette: MenuBarPalette
+  ) {
+    let radius = rect.height / 2
+    let track = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    ink.withAlphaComponent(0.16).setFill()
     track.fill()
-    if let progress = item.progress, progress.isFinite {
+    if let progress, progress.isFinite {
       let fraction = CGFloat(min(1, max(0, progress / 100)))
       if fraction > 0 {
         NSGraphicsContext.saveGraphicsState()
         track.addClip()
-        valueColor.setFill()
+        fill.setFill()
         NSRect(
-          x: barRect.minX, y: barRect.minY, width: barRect.width * fraction, height: barRect.height
+          x: rect.minX, y: rect.minY, width: rect.width * fraction, height: rect.height
         ).fill()
         NSGraphicsContext.restoreGraphicsState()
       }
     }
     palette.gaugeOutline.setStroke()
     let outline = NSBezierPath(
-      roundedRect: barRect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5),
+      roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5),
       yRadius: max(0, radius - 0.5))
     outline.lineWidth = typography.outlineStroke
     outline.stroke()
@@ -775,23 +816,23 @@ import TinyStatsCore
     palette: MenuBarPalette
   ) {
     if item.batteryAbsent {
-      let symbolSize: CGFloat = 16
+      let symbolSize: CGFloat = 17
       let textWidth = ceil(size(item.value, font: faceSmallFont).width)
-      let gap: CGFloat = 2
+      let gap: CGFloat = 3
       let groupWidth = symbolSize + gap + textWidth
       let x = floor(rect.midX - groupWidth / 2)
-      let symbolRect = NSRect(
-        x: x, y: rect.midY - symbolSize / 2, width: symbolSize, height: symbolSize)
-      symbol("powerplug", in: symbolRect, color: valueColor)
-      let textRect = NSRect(
-        x: x + symbolSize + gap, y: rect.minY, width: textWidth, height: rect.height)
-      drawFaceText(
-        item.value, in: textRect, font: faceSmallFont, color: ink.ink, palette: palette,
-        alignment: .left)
+      let symbolBox = NSRect(x: x, y: rect.minY, width: symbolSize, height: rect.height)
+      symbol("powerplug", in: symbolBox, color: valueColor, size: symbolSize)
+      let extent = size(item.value, font: faceSmallFont)
+      drawText(
+        item.value,
+        at: .init(
+          x: x + symbolSize + gap, y: floor(rect.midY - extent.height / 2)),
+        font: faceSmallFont, color: ink.ink, palette: palette)
       return
     }
-    let bodyHeight = min(16, max(10, rect.height * 0.62))
-    let bodyWidth = min(28, max(18, bodyHeight * 1.8))
+    let bodyHeight = min(18, max(11, rect.height * 0.66))
+    let bodyWidth = min(30, max(20, bodyHeight * 1.85))
     let boltWidth: CGFloat = item.charging ? 9 : 0
     let boltGap: CGFloat = item.charging ? 4 : 0
     let groupWidth = bodyWidth + 2 + boltGap + boltWidth
@@ -824,9 +865,8 @@ import TinyStatsCore
     } else {
       caption = "—"
     }
-    drawFaceText(
-      caption, in: bodyRect, font: faceBatteryFont, color: valueColor, palette: palette,
-      alignment: .center)
+    drawCenteredText(
+      caption, in: bodyRect, font: faceBatteryFont, color: valueColor, palette: palette)
     let nubRect = snapRect(
       .init(
         x: bodyRect.maxX + 1, y: rect.midY - bodyHeight * 0.2, width: 2, height: bodyHeight * 0.4))
@@ -844,207 +884,111 @@ import TinyStatsCore
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let fieldWidth = min(networkFieldWidth, rect.width)
-    let sparkWidth = max(8, rect.width - fieldWidth - 3)
-    let sparkRect = NSRect(
-      x: rect.minX, y: rect.minY + 4, width: sparkWidth, height: max(4, rect.height - 8))
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.network.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.value, bottom: item.secondary ?? "↓ —", topFont: faceNetworkFont,
+      bottomFont: faceNetworkFont, topColor: valueColor, bottomColor: valueColor,
+      geometry: geometry, palette: palette)
+    let spark = sparkRect(in: geometry, face: rect)
     let combined = item.values + item.secondValues
     if combined.contains(where: { $0?.isFinite == true }) {
       // Both paired series share one domain, as in the graph/history style.
       let domain = GraphDomain(values: combined, fixedUpper: item.historyMaximum)
       drawSparkline(
-        item.values, in: sparkRect, domain: domain, color: valueColor, ink: ink.ink,
+        item.values, in: spark, domain: domain, color: valueColor, ink: ink.ink,
         palette: palette, dashed: false)
       drawSparkline(
-        item.secondValues, in: sparkRect, domain: domain, color: valueColor, ink: ink.ink,
+        item.secondValues, in: spark, domain: domain, color: valueColor, ink: ink.ink,
         palette: palette, dashed: true)
     } else {
-      drawFaceText(
-        "—", in: sparkRect, font: faceSmallFont, color: ink.ink.withAlphaComponent(0.65),
-        palette: palette, alignment: .center)
+      drawCenteredText(
+        "—", in: spark, font: faceSmallFont, color: ink.ink.withAlphaComponent(0.65),
+        palette: palette)
     }
-    let textX = sparkRect.maxX + 3
-    let width = max(0, min(fieldWidth, rect.maxX - textX))
-    let split = rect.height / 2
-    let topRect = NSRect(x: textX, y: rect.midY, width: width, height: split)
-    let bottomRect = NSRect(x: textX, y: rect.minY, width: width, height: split)
-    drawNetworkRate(
-      item.value, in: topRect, font: faceNetworkFont, color: valueColor, palette: palette)
-    drawNetworkRate(
-      item.secondary ?? "↓ —", in: bottomRect, font: faceNetworkFont, color: valueColor,
-      palette: palette)
-  }
-
-  /// Arrow-leading, fixed right-aligned numeric field matching the shared network format.
-  private func drawNetworkRate(
-    _ value: String, in rect: NSRect, font: NSFont, color: NSColor, palette: MenuBarPalette
-  ) {
-    guard let first = value.first, first == "↑" || first == "↓" else {
-      drawFaceText(
-        value, in: rect, font: font, color: color, palette: palette, alignment: .right)
-      return
-    }
-    drawFaceText(
-      String(first), in: rect, font: font, color: color, palette: palette, alignment: .left)
-    drawFaceText(
-      String(value.dropFirst()), in: rect, font: font, color: color, palette: palette,
-      alignment: .right)
   }
 
   private func drawSensorFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let temperature = item.isTemperatureSensor
-    var textRect = rect
-    if temperature {
-      let thermWidth: CGFloat = 10
-      let thermRect = NSRect(
-        x: rect.minX, y: rect.minY + 2, width: thermWidth, height: max(6, rect.height - 4))
-      drawThermometer(
-        item.progress, in: thermRect, fill: valueColor, outline: palette.gaugeOutline,
-        palette: palette)
-      textRect = NSRect(
-        x: thermRect.maxX + 3, y: rect.minY, width: max(0, rect.maxX - thermRect.maxX - 3),
-        height: rect.height)
-    }
-    let split = rect.height / 2
-    let topRect = NSRect(x: textRect.minX, y: rect.midY, width: textRect.width, height: split)
-    let bottomRect = NSRect(
-      x: textRect.minX, y: rect.minY, width: textRect.width, height: split)
-    drawFaceText(
-      item.label, in: topRect, font: faceSmallFont, color: ink.ink, palette: palette,
-      alignment: .left)
-    drawFaceText(
-      item.value, in: bottomRect, font: faceValueFont, color: valueColor, palette: palette,
-      alignment: .right)
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.sensors.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    drawSparkline(
+      item.values, in: sparkRect(in: geometry, face: rect),
+      domain: GraphDomain(values: item.values, fixedUpper: item.historyMaximum),
+      color: valueColor, ink: ink.ink, palette: palette, dashed: false,
+      showUnavailable: true)
   }
 
-  /// Shared thermometer outline geometry (tube with round cap + full bulb). The bulb arc
-  /// sweeps clockwise from the right tube joint around the bottom to the left joint so the
-  /// fill clip covers the whole bulb and the cap closes over the top without a notch.
-  static func thermometerPath(in rect: NSRect) -> NSBezierPath {
-    let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
-    let halfWidth: CGFloat = 1.35
-    let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
-    let top = rect.maxY - 0.5
-    let jointOffset = sqrt(max(0, bulbRadius * bulbRadius - halfWidth * halfWidth))
-    let jointY = bulbCenter.y + jointOffset
-    let rightAngle = atan2(jointOffset, halfWidth) * 180 / .pi
-    let leftAngle = 180 - rightAngle
-    let path = NSBezierPath()
-    path.move(to: .init(x: bulbCenter.x - halfWidth, y: jointY))
-    path.line(to: .init(x: bulbCenter.x - halfWidth, y: top - halfWidth))
-    path.appendArc(
-      withCenter: .init(x: bulbCenter.x, y: top - halfWidth), radius: halfWidth, startAngle: 180,
-      endAngle: 0, clockwise: true)
-    path.line(to: .init(x: bulbCenter.x + halfWidth, y: jointY))
-    path.appendArc(
-      withCenter: bulbCenter, radius: bulbRadius, startAngle: rightAngle, endAngle: leftAngle,
-      clockwise: true)
-    path.close()
-    return path
-  }
-
-  private func drawThermometer(
-    _ progress: Double?, in rect: NSRect, fill: NSColor, outline: NSColor,
-    palette: MenuBarPalette
-  ) {
-    let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
-    let halfWidth: CGFloat = 1.35
-    let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
-    let path = Self.thermometerPath(in: rect)
-    if let progress, progress.isFinite {
-      let fraction = CGFloat(min(1, max(0, progress / 100)))
-      if fraction > 0 {
-        NSGraphicsContext.saveGraphicsState()
-        path.addClip()
-        fill.setFill()
-        let topOfFill = rect.minY + rect.height * fraction
-        let tube = NSRect(
-          x: bulbCenter.x - halfWidth + 0.4, y: rect.minY, width: (halfWidth - 0.4) * 2,
-          height: max(0, topOfFill - rect.minY))
-        tube.fill()
-        NSBezierPath(
-          ovalIn: .init(
-            x: bulbCenter.x - bulbRadius + 1.2, y: bulbCenter.y - bulbRadius + 1.2,
-            width: (bulbRadius - 1.2) * 2, height: (bulbRadius - 1.2) * 2)
-        ).fill()
-        NSGraphicsContext.restoreGraphicsState()
-      }
+  private func defaultClockDial(for item: MenuBarReadout) -> ClockDialReading? {
+    if let dial = item.clockDial { return dial }
+    let parts = item.value.split(separator: ":")
+    guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]) else {
+      return nil
     }
-    outline.setStroke()
-    path.lineWidth = typography.outlineStroke
-    path.stroke()
+    return ClockDialReading(hour: hour, minute: minute)
   }
 
   private func drawClockFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.clock.symbol, in: geometry, color: valueColor)
     if let clock = item.clock {
+      let width = max(0, rect.width - Self.gridChromeWidth)
+      let topRow = geometry.rowRect(
+        centerY: geometry.labelCenterY, font: faceClockFont, width: width)
+      let bottomRow = geometry.rowRect(
+        centerY: geometry.valueCenterY, font: faceClockFont, width: width)
       if let second = clock.second {
-        let split = rect.height / 2
-        let topRect = NSRect(x: rect.minX, y: rect.midY, width: rect.width, height: split)
-        let bottomRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: split)
         drawClock(
-          palette: palette, clock.first, in: topRect, font: faceClockFont, color: valueColor,
+          palette: palette, clock.first, in: topRow, font: faceClockFont, color: valueColor,
           stacked: true)
         drawClock(
-          palette: palette, second, in: bottomRect, font: faceClockFont, color: valueColor,
+          palette: palette, second, in: bottomRow, font: faceClockFont, color: valueColor,
           stacked: true)
       } else {
         drawClock(
-          palette: palette, clock.first, in: rect, font: faceClockFont, color: valueColor,
+          palette: palette, clock.first, in: bottomRow, font: faceClockFont, color: valueColor,
           stacked: true)
       }
       return
     }
-    let split = rect.height / 2
-    drawFaceText(
-      item.label, in: .init(x: rect.minX, y: rect.midY, width: rect.width, height: split),
-      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
-    drawFaceText(
-      item.value, in: .init(x: rect.minX, y: rect.minY, width: rect.width, height: split),
-      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    if let dial = defaultClockDial(for: item) {
+      drawDial(
+        dial, in: trailingSquareRect(in: geometry, face: rect), color: valueColor)
+    }
   }
 
   private func drawWeatherFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let symbolSize: CGFloat = 16
-    let symbolRect = NSRect(
-      x: rect.minX, y: rect.midY - symbolSize / 2, width: symbolSize, height: symbolSize)
-    symbol(item.symbol, in: symbolRect, color: ink.ink)
-    let textX = rect.minX + symbolSize + 3
-    let width = max(0, rect.maxX - textX)
-    let split = rect.height / 2
-    drawFaceText(
-      item.label, in: .init(x: textX, y: rect.midY, width: width, height: split),
-      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
-    drawFaceText(
-      item.value, in: .init(x: textX, y: rect.minY, width: width, height: split),
-      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(
+      item.symbol.isEmpty ? Module.weather.symbol : item.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
   }
 
   private func drawOverviewFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    if item.value == "—" {
-      drawFaceText(
-        item.label, in: rect, font: faceSmallFont, color: ink.ink, palette: palette,
-        alignment: .center)
-      return
-    }
-    let split = rect.height / 2
-    drawFaceText(
-      item.label, in: .init(x: rect.minX, y: rect.midY, width: rect.width, height: split),
-      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
-    drawFaceText(
-      item.value, in: .init(x: rect.minX, y: rect.minY, width: rect.width, height: split),
-      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+    let geometry = Self.faceGeometry(in: rect)
+    drawFaceIcon(Module.overview.symbol, in: geometry, color: valueColor)
+    drawTwoLineText(
+      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
+      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
   }
 
   /// The Power glyph's low face: on battery at 20% or below the slot never shows a fuller
