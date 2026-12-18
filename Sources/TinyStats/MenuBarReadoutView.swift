@@ -24,6 +24,8 @@ struct MenuBarReadout {
   var clock: ClockMenuContent?
   var isNetwork = false
   var module: Module? = nil
+  /// Default Time: hour/minute reading for the live trailing analogue dial (nil for custom entries).
+  var clockDial: ClockDialReading? = nil
 
   /// A readout whose current value is missing is skipped by the Intelligent layout: it is
   /// never shown as a fabricated zero and gets no dot.
@@ -67,6 +69,7 @@ struct MenuBarReadout {
     var value = "—"
     var secondary: String?
     var progress: Double?
+    var clockDial: ClockDialReading?
     var temperatureSensor = false
     var key: KeyPath<HistoryPoint, Double?>?
     switch module {
@@ -131,6 +134,7 @@ struct MenuBarReadout {
         Calendar.current.component(.weekday, from: date) - 1
       ].uppercased()
       value = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+      clockDial = ClockDialReading(hour: components.hour, minute: components.minute)
     case .weather:
       let weather = s.weather.filtered(settings: settings.weather)
       label =
@@ -185,7 +189,7 @@ struct MenuBarReadout {
       secondValues: module == .network ? Array(history.suffix(40)).map(\.upload) : [],
       cores: module == .cpu ? s.cpu?.cores ?? [] : [],
       coreKinds: module == .cpu ? s.cpu?.coreKinds ?? [] : [], isNetwork: module == .network,
-      module: module)
+      module: module, clockDial: clockDial)
   }
   private static func rate(_ value: Double?) -> String {
     guard let value, value.isFinite, value >= 0 else { return "—" }
@@ -631,7 +635,7 @@ struct MenuBarReadout {
       }
     }
   }
-  private func drawDial(_ reading: ClockDialReading, in rect: NSRect, color: NSColor) {
+  func drawDial(_ reading: ClockDialReading, in rect: NSRect, color: NSColor) {
     color.setStroke()
     let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
     circle.lineWidth = typography.outlineStroke
@@ -710,12 +714,35 @@ struct MenuBarReadout {
         y: floor(rect.midY - extent.height / 2)),
       withAttributes: attributes)
   }
-  func symbol(_ name: String, in rect: NSRect, color: NSColor) {
-    guard let image = typography.symbols[name] else { return }
-    let target = NSRect(
-      x: rect.midX - min(16, rect.width) / 2,
-      y: rect.midY - min(16, rect.height) / 2, width: min(16, rect.width),
-      height: min(16, rect.height))
+  /// Classic Separate/One target: independent 16 pt width/height caps, preserving the
+  /// original classic battery charging bolt (10×14 in 22/24/33 pt bars).
+  static func classicSymbolTargetRect(in rect: NSRect, maxSide: CGFloat = 16) -> NSRect {
+    let width = min(maxSide, rect.width)
+    let height = min(maxSide, rect.height)
+    return NSRect(
+      x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+  }
+
+  /// Aspect-fit target for Intelligent module icons: inside `rect` and `maxSide`, centred,
+  /// never stretched. `naturalSize` is the cached symbol image's native point size.
+  static func aspectFitSymbolTargetRect(
+    naturalSize: CGSize, in rect: NSRect, maxSide: CGFloat
+  ) -> NSRect {
+    guard naturalSize.width > 0, naturalSize.height > 0, rect.width > 0, rect.height > 0,
+      maxSide > 0
+    else { return .zero }
+    let scale = min(
+      maxSide / naturalSize.width, maxSide / naturalSize.height,
+      rect.width / naturalSize.width, rect.height / naturalSize.height)
+    let width = naturalSize.width * scale
+    let height = naturalSize.height * scale
+    return NSRect(
+      x: (rect.midX - width / 2).rounded(), y: (rect.midY - height / 2).rounded(), width: width,
+      height: height)
+  }
+
+  private func drawTintedSymbol(_ image: NSImage, in target: NSRect, color: NSColor) {
+    guard target.width > 0, target.height > 0 else { return }
     // Tint with a graphics operation instead of allocating a new image on every sample.
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current?.cgContext.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -724,6 +751,19 @@ struct MenuBarReadout {
     target.fill(using: .sourceIn)
     NSGraphicsContext.current?.cgContext.endTransparencyLayer()
     NSGraphicsContext.restoreGraphicsState()
+  }
+
+  func symbol(_ name: String, in rect: NSRect, color: NSColor) {
+    guard let image = typography.symbols[name] else { return }
+    drawTintedSymbol(image, in: Self.classicSymbolTargetRect(in: rect), color: color)
+  }
+
+  func aspectFitSymbol(_ name: String, in rect: NSRect, color: NSColor, size: CGFloat) {
+    guard let image = typography.symbols[name] else { return }
+    drawTintedSymbol(
+      image,
+      in: Self.aspectFitSymbolTargetRect(naturalSize: image.size, in: rect, maxSide: size),
+      color: color)
   }
   private func drawHistory(
     _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor, dashed: Bool = false

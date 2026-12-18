@@ -36,7 +36,9 @@ import AppKit
     case .battery:
       item.historyMaximum = 100
       item.values = [nil, 22, 18]
-    case .clock, .weather, .overview:
+    case .clock:
+      item.clockDial = ClockDialReading(hour: 12, minute: 41)
+    case .weather, .overview:
       break
     }
     if module == .weather {

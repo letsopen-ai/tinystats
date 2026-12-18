@@ -4,8 +4,25 @@ import Testing
 @testable import TinyStats
 @testable import TinyStatsCore
 
+@MainActor private final class TextInkFixtureView: NSView {
+  let text: String
+  let font: NSFont
+  let origin: NSPoint
+  init(frame: NSRect, text: String, font: NSFont, origin: NSPoint) {
+    self.text = text
+    self.font = font
+    self.origin = origin
+    super.init(frame: frame)
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  override func draw(_ dirtyRect: NSRect) {
+    (text as NSString).draw(
+      at: origin, withAttributes: [.font: font, .foregroundColor: NSColor.black])
+  }
+}
+
 @MainActor private func render(
-  _ view: NSView, name: String, scale: CGFloat = 2
+  _ view: NSView, name: String, scale: CGFloat = 2, snapshot: Bool = true
 ) throws -> NSBitmapImageRep {
   _ = NSApplication.shared
   let rep = try #require(
@@ -19,7 +36,7 @@ import Testing
   view.effectiveAppearance.performAsCurrentDrawingAppearance {
     view.cacheDisplay(in: view.bounds, to: rep)
   }
-  if let path = ProcessInfo.processInfo.environment["TINYSTATS_ROTATE_SNAPSHOT_DIR"] {
+  if snapshot, let path = ProcessInfo.processInfo.environment["TINYSTATS_ROTATE_SNAPSHOT_DIR"] {
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try #require(rep.representation(using: .png, properties: [:]))
@@ -32,6 +49,17 @@ private func png(_ rep: NSBitmapImageRep) throws -> Data {
   try #require(rep.representation(using: .png, properties: [:]))
 }
 
+private func saveSnapshot(_ image: CGImage, name: String) throws {
+  guard let path = ProcessInfo.processInfo.environment["TINYSTATS_ROTATE_SNAPSHOT_DIR"] else {
+    return
+  }
+  let directory = URL(fileURLWithPath: path, isDirectory: true)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let rep = NSBitmapImageRep(cgImage: image)
+  try #require(rep.representation(using: .png, properties: [:]))
+    .write(to: directory.appendingPathComponent(name + ".png"))
+}
+
 private func inkPixels(_ rep: NSBitmapImageRep) -> Int {
   var count = 0
   for y in 0..<rep.pixelsHigh {
@@ -40,6 +68,66 @@ private func inkPixels(_ rep: NSBitmapImageRep) -> Int {
     }
   }
   return count
+}
+
+private func inkCount(
+  _ rep: NSBitmapImageRep, in rect: NSRect, alphaThreshold: CGFloat = 0.02
+) -> Int {
+  guard rep.pixelsWide > 0, rep.pixelsHigh > 0, rep.size.width > 0, rep.size.height > 0 else {
+    return 0
+  }
+  let sx = CGFloat(rep.pixelsWide) / rep.size.width
+  let sy = CGFloat(rep.pixelsHigh) / rep.size.height
+  let x0 = max(0, Int(floor(rect.minX * sx)))
+  let x1 = min(rep.pixelsWide - 1, Int(ceil(rect.maxX * sx)) - 1)
+  guard x0 <= x1 else { return 0 }
+  var count = 0
+  for row in 0..<rep.pixelsHigh {
+    let y = (CGFloat(rep.pixelsHigh - 1 - row) + 0.5) / sy
+    guard y >= rect.minY && y <= rect.maxY else { continue }
+    for x in x0...x1 where (rep.colorAt(x: x, y: row)?.alphaComponent ?? 0) > alphaThreshold {
+      count += 1
+    }
+  }
+  return count
+}
+
+private func inkBounds(
+  _ rep: NSBitmapImageRep, in rect: NSRect, alphaThreshold: CGFloat = 0.02
+) -> NSRect? {
+  guard rep.pixelsWide > 0, rep.pixelsHigh > 0, rep.size.width > 0, rep.size.height > 0 else {
+    return nil
+  }
+  let sx = CGFloat(rep.pixelsWide) / rep.size.width
+  let sy = CGFloat(rep.pixelsHigh) / rep.size.height
+  var minX = CGFloat.infinity
+  var maxX = -CGFloat.infinity
+  var minY = CGFloat.infinity
+  var maxY = -CGFloat.infinity
+  for row in 0..<rep.pixelsHigh {
+    let y = (CGFloat(rep.pixelsHigh - 1 - row) + 0.5) / sy
+    guard y >= rect.minY && y <= rect.maxY else { continue }
+    for x in 0..<rep.pixelsWide {
+      let pointX = (CGFloat(x) + 0.5) / sx
+      guard pointX >= rect.minX && pointX <= rect.maxX else { continue }
+      guard (rep.colorAt(x: x, y: row)?.alphaComponent ?? 0) > alphaThreshold else { continue }
+      minX = min(minX, pointX)
+      maxX = max(maxX, pointX)
+      minY = min(minY, y)
+      maxY = max(maxY, y)
+    }
+  }
+  guard maxX >= minX, maxY >= minY else { return nil }
+  return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+}
+
+@MainActor private func textInkBounds(
+  _ text: String, font: NSFont, origin: NSPoint, canvas: NSRect, scale: CGFloat = 4
+) throws -> NSRect {
+  let fixture = TextInkFixtureView(frame: canvas, text: text, font: font, origin: origin)
+  fixture.appearance = NSAppearance(named: .aqua)
+  let rep = try render(fixture, name: "text-ink-fixture", scale: scale, snapshot: false)
+  return try #require(inkBounds(rep, in: canvas))
 }
 
 private func cgImage(_ value: Any?) -> CGImage? {
@@ -97,8 +185,8 @@ private func inkPixels(_ image: CGImage) -> Int {
       #expect(inkPixels(rep) > 30, "\(module.title) \(label)")
     }
   }
-  // 1× and 3× pixel sizes and ink for representative faces in both appearances.
-  for module in [Module.cpu, .battery, .network, .sensors] {
+  // 1× and 3× pixel sizes and ink for every face in both appearances.
+  for module in rotateReadouts().compactMap(\.module) {
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
       let view = faceView(module, appearance: appearance)
       let label = appearance == .aqua ? "light" : "dark"
@@ -122,6 +210,7 @@ private func inkPixels(_ image: CGImage) -> Int {
       item.values = []
       item.secondValues = []
       item.isTemperatureSensor = module == .sensors ? true : item.isTemperatureSensor
+      if module == .clock { item.clockDial = nil }
     }
     // Unavailable current module is still drawn with a dash while skipped by rotation.
     view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
@@ -228,25 +317,86 @@ private func inkPixels(_ image: CGImage) -> Int {
     item.value = "126°"
   }
   #expect(try png(render(fahrenheit, name: "intelligent-sensor-fahrenheit")) != png(temperatureRep))
-  for (label, value) in [("FAN", "1200 rpm"), ("PWR", "6.8W"), ("VOLT", "1.2V"), ("AMP", "2.4A")] {
+  for (label, value) in [
+    ("FAN", "1200 rpm"), ("FAN", "9999 RPM"), ("PWR", "6.8W"), ("VOLT", "1.2V"),
+    ("AMP", "2.4A"),
+  ] {
     let view = faceView(.sensors) { item in
       item.label = label
       item.value = value
       item.progress = nil
       item.isTemperatureSensor = false
-      item.values = []
+      item.historyMaximum = nil
+      item.values = [0, 200, 400, 600]
     }
-    let rep = try render(view, name: "intelligent-sensor-\(label.lowercased())")
-    #expect(inkPixels(rep) > 10, "\(label)")
+    let rep = try render(
+      view,
+      name:
+        "intelligent-sensor-\(label.lowercased())-\(value.replacingOccurrences(of: " ", with: "-").lowercased())"
+    )
+    #expect(inkPixels(rep) > 10, "\(label) \(value)")
     let missing = faceView(.sensors) { item in
       item.label = label
       item.value = "—"
       item.progress = nil
       item.isTemperatureSensor = false
+      item.historyMaximum = nil
+      item.values = []
     }
     #expect(
       inkPixels(try render(missing, name: "intelligent-sensor-\(label.lowercased())-missing")) > 10)
   }
+}
+
+@Test @MainActor func intelligentSensorSparklinePreservesHistoryAndUnavailableState() throws {
+  let warm = faceView(.sensors) { item in
+    item.values = [nil, 30, 45, 52]
+    item.historyMaximum = 100
+  }
+  let flat = faceView(.sensors) { item in
+    item.values = [0, 0, 0, 0]
+    item.historyMaximum = 100
+  }
+  let unavailable = faceView(.sensors) { item in
+    item.value = "—"
+    item.progress = nil
+    item.values = []
+    item.historyMaximum = 100
+  }
+  let geometry = try #require(warm.currentFaceGeometry)
+  let warmRep = try render(warm, name: "intelligent-sensor-sparkline-warm")
+  let flatRep = try render(flat, name: "intelligent-sensor-sparkline-zero")
+  let unavailableRep = try render(unavailable, name: "intelligent-sensor-sparkline-unavailable")
+  #expect(try png(warmRep) != png(flatRep))
+  #expect(try png(warmRep) != png(unavailableRep))
+  // Valid zeros remain data (no fake unavailable dash); an empty history stays honest.
+  #expect(inkCount(warmRep, in: geometry.trailingBox) > 0)
+  #expect(inkCount(flatRep, in: geometry.trailingBox) > 0)
+  #expect(inkCount(unavailableRep, in: geometry.trailingBox) > 0)
+  #expect(
+    inkCount(flatRep, in: geometry.trailingBox)
+      != inkCount(unavailableRep, in: geometry.trailingBox))
+}
+
+@Test @MainActor func intelligentDefaultClockReadoutCarriesATrailingDialReading() throws {
+  var settings = Settings()
+  var snapshot = Snapshot()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  snapshot.timestamp = date
+  let item = MenuBarReadout.make(
+    module: .clock, snapshot: snapshot, settings: settings, history: [])
+  let dial = try #require(item.clockDial)
+  let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+  #expect(dial.hour == components.hour && dial.minute == components.minute)
+  #expect(String(format: "%02d:%02d", dial.hour, dial.minute) == item.value)
+  settings.clockMenu.custom = true
+  settings.clockMenu.entries = [
+    ClockMenuEntry(name: "Local", zone: "UTC", firstLine: "{analog}", secondLine: "")
+  ]
+  let custom = MenuBarReadout.make(
+    module: .clock, snapshot: snapshot, settings: settings, history: [])
+  #expect(custom.clock != nil)
+  #expect(custom.clockDial == nil)
 }
 
 @Test @MainActor func intelligentClockFacePreservesCustomDialAndCalendarContent() throws {
@@ -272,6 +422,155 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(inkPixels(try render(singleLine, name: "intelligent-clock-single-line")) > 10)
 }
 
+@Test @MainActor func intelligentCustomClockDescendersFitAtEveryHeight() throws {
+  let singleLine = ClockMenuContent(
+    first: ClockMenuLine([.text("Friday 10:08")]), second: nil)
+  let twoLine = ClockMenuContent(
+    first: ClockMenuLine([.text("Tokyo, (gypsy)")]),
+    second: ClockMenuLine([.text("(gym) Friday")]))
+  for height in [22.0, 24.0, 37.0] {
+    let barHeight = CGFloat(height)
+    // Single-line content is vertically centred in the bar at the shared content origin.
+    let single = faceView(.clock) { item in
+      item.clock = singleLine
+      item.clockDial = nil
+    }
+    single.frame = .init(x: 0, y: 0, width: single.preferredWidth, height: barHeight)
+    let singleGeometry = try #require(single.currentFaceGeometry)
+    let singleContentMaxX =
+      singleGeometry.trailingBox.minX - RotateSlotView.trailingGap
+    let singleRect = NSRect(
+      x: singleGeometry.contentOriginX, y: 0,
+      width: singleContentMaxX - singleGeometry.contentOriginX, height: barHeight)
+    let singleRep = try render(
+      single, name: "intelligent-clock-descender-single-\(Int(height))", scale: 4)
+    let singleInk = try #require(inkBounds(singleRep, in: singleRect))
+    #expect(singleInk.minY >= 1, "single-line bottom margin at \(height): \(singleInk)")
+    #expect(singleInk.maxY <= barHeight - 1, "single-line top margin at \(height): \(singleInk)")
+    #expect(singleInk.maxX <= singleContentMaxX + 0.5)
+    let clockFont = single.typography.fonts[.standard]!
+    let textSize = single.size("Friday 10:08", font: clockFont)
+    let centeredOriginY = floor(barHeight / 2 - textSize.height / 2)
+    let reference = try textInkBounds(
+      "Friday 10:08", font: clockFont, origin: .init(x: 4, y: centeredOriginY),
+      canvas: .init(x: 0, y: 0, width: 120, height: barHeight))
+    #expect(abs(singleInk.height - reference.height) <= 0.5, "single-line clipped at \(height)")
+    #expect(abs(singleInk.midY - reference.midY) <= 0.5, "single-line not centred at \(height)")
+    #expect(abs(singleInk.midY - barHeight / 2) <= 2, "single-line vertical centre at \(height)")
+
+    // Two-line content uses the 10.5 pt stacked font and keeps both descender rows inside.
+    let two = faceView(.clock) { item in
+      item.clock = twoLine
+      item.clockDial = nil
+    }
+    two.frame = .init(x: 0, y: 0, width: two.preferredWidth, height: barHeight)
+    let twoGeometry = try #require(two.currentFaceGeometry)
+    let twoContentMaxX = twoGeometry.trailingBox.minX - RotateSlotView.trailingGap
+    let contentWidth = twoContentMaxX - twoGeometry.contentOriginX
+    let topRect = NSRect(
+      x: twoGeometry.contentOriginX, y: barHeight / 2, width: contentWidth,
+      height: barHeight / 2)
+    let bottomRect = NSRect(
+      x: twoGeometry.contentOriginX, y: 0, width: contentWidth, height: barHeight / 2)
+    let twoRep = try render(
+      two, name: "intelligent-clock-descender-two-line-\(Int(height))", scale: 4)
+    let topInk = try #require(inkBounds(twoRep, in: topRect))
+    let bottomInk = try #require(inkBounds(twoRep, in: bottomRect))
+    #expect(topInk.minY >= 0.5 && topInk.maxY <= barHeight - 0.5, "top row at \(height): \(topInk)")
+    #expect(
+      bottomInk.minY >= 0.5 && bottomInk.maxY <= barHeight - 0.5,
+      "bottom row at \(height): \(bottomInk)")
+    #expect(topInk.minY > bottomInk.maxY, "rows overlap at \(height)")
+    #expect(topInk.maxX <= twoContentMaxX + 0.5 && bottomInk.maxX <= twoContentMaxX + 0.5)
+    let stackedFont = two.typography.networkFonts[.standard]!
+    let topReference = try textInkBounds(
+      "Tokyo, (gypsy)", font: stackedFont, origin: .init(x: 4, y: 10),
+      canvas: .init(x: 0, y: 0, width: 160, height: 40))
+    let bottomReference = try textInkBounds(
+      "(gym) Friday", font: stackedFont, origin: .init(x: 4, y: 10),
+      canvas: .init(x: 0, y: 0, width: 160, height: 40))
+    #expect(abs(topInk.height - topReference.height) <= 0.5, "top clipped at \(height)")
+    #expect(abs(bottomInk.height - bottomReference.height) <= 0.5, "bottom clipped at \(height)")
+  }
+}
+
+@Test @MainActor func classicSymbolsKeepIndependentSizingAndTheChargingBoltDimensions() throws {
+  func boltRect(barHeight: CGFloat) -> NSRect {
+    let rect = NSRect(x: 0, y: floor((barHeight - 16) / 2), width: 39, height: 16)
+    let body = NSRect(x: rect.minX, y: rect.minY + 2, width: 23, height: 12)
+    return NSRect(x: body.maxX + 5, y: rect.minY + 1, width: 10, height: 14)
+  }
+  for height in [22.0, 24.0, 33.0] {
+    let source = boltRect(barHeight: height)
+    let target = MenuBarReadoutView.classicSymbolTargetRect(in: source)
+    #expect(target == source, "classic charging bolt target at \(height): \(target)")
+    #expect(target.width == 10 && target.height == 14)
+    var item = MenuBarReadout(
+      label: "BAT", value: "48%", secondary: nil, style: .battery)
+    item.module = .battery
+    item.charging = true
+    item.progress = 48
+    item.batteryShowsValue = false
+    let view = MenuBarReadoutView()
+    view.appearance = NSAppearance(named: .aqua)
+    view.readouts = [item]
+    view.frame = .init(x: 0, y: 0, width: 39, height: height)
+    let rep = try render(
+      view, name: "classic-battery-charging-bolt-\(Int(height))", scale: 4)
+    let boltInk = try #require(
+      inkBounds(rep, in: .init(x: source.minX - 0.5, y: 0, width: 11, height: height)),
+      "classic bolt ink at \(height)")
+    #expect(boltInk.height >= 11.5, "classic bolt height at \(height): \(boltInk)")
+    #expect(boltInk.width >= 6.5, "classic bolt width at \(height): \(boltInk)")
+  }
+}
+
+@Test @MainActor func intelligentModuleIconsAspectFitInsideTheIconColumn() throws {
+  let view = slotView(appearance: .aqua)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let geometry = try #require(view.currentFaceGeometry)
+  let typography = MenuBarTypography.forWeight(.regular)
+  let names = Set(Module.allCases.map(\.symbol) + ["powerplug", "bolt.fill"])
+  for name in names {
+    let image = try #require(typography.symbols[name])
+    let target = MenuBarReadoutView.aspectFitSymbolTargetRect(
+      naturalSize: image.size, in: geometry.iconBox, maxSide: 17)
+    #expect(target.width > 0 && target.height > 0, "\(name)")
+    #expect(target.width <= 17.001 && target.height <= 17.001, "\(name) exceeds box")
+    #expect(
+      abs(target.width / target.height - image.size.width / image.size.height) < 0.01,
+      "\(name) stretched: \(target) natural \(image.size)")
+    #expect(abs(target.midX - geometry.iconBox.midX) <= 0.5, "\(name) x centre")
+    #expect(abs(target.midY - geometry.iconBox.midY) <= 0.5, "\(name) y centre")
+  }
+  // Non-square module icons keep their tall/wide orientation rather than becoming square.
+  let thermometer = try #require(typography.symbols[Module.sensors.symbol])
+  let thermometerTarget = MenuBarReadoutView.aspectFitSymbolTargetRect(
+    naturalSize: thermometer.size, in: geometry.iconBox, maxSide: 17)
+  #expect(thermometer.size.height > thermometer.size.width)
+  #expect(thermometerTarget.height > thermometerTarget.width)
+  let memory = try #require(typography.symbols[Module.memory.symbol])
+  let memoryTarget = MenuBarReadoutView.aspectFitSymbolTargetRect(
+    naturalSize: memory.size, in: geometry.iconBox, maxSide: 17)
+  #expect(memory.size.width > memory.size.height)
+  #expect(memoryTarget.width > memoryTarget.height)
+  let powerplug = try #require(typography.symbols["powerplug"])
+  let powerplugTarget = MenuBarReadoutView.aspectFitSymbolTargetRect(
+    naturalSize: powerplug.size, in: .init(x: 0, y: 0, width: 17, height: 24), maxSide: 17)
+  #expect(powerplug.size.width > powerplug.size.height)
+  #expect(powerplugTarget.width > powerplugTarget.height)
+  // Classic callers keep independent width/height caps (10×14), while Intelligent's
+  // bolt target preserves natural aspect inside its 10×14 slot.
+  let bolt = try #require(typography.symbols["bolt.fill"])
+  let boltRect = NSRect(x: 0, y: 0, width: 10, height: 14)
+  let classicBolt = MenuBarReadoutView.classicSymbolTargetRect(in: boltRect)
+  #expect(classicBolt.width == 10 && classicBolt.height == 14)
+  let aspectBolt = MenuBarReadoutView.aspectFitSymbolTargetRect(
+    naturalSize: bolt.size, in: boltRect, maxSide: 14)
+  #expect(aspectBolt.height > aspectBolt.width)
+  #expect(abs(aspectBolt.width / aspectBolt.height - bolt.size.width / bolt.size.height) < 0.01)
+}
+
 @Test @MainActor func intelligentWeatherFacePreservesEveryStatusLabelWithoutFakeData() throws {
   let labels = [
     "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
@@ -279,26 +578,38 @@ private func inkPixels(_ image: CGImage) -> Int {
     "Rainy",
   ]
   #expect(Set(labels).isSubset(of: Set(RotateSlotView.weatherLabelTemplates)))
-  for label in [
-    "Off", "Set location", "Updating", "Unavailable", "Partly cloudy",
-    "Thunderstorms",
-  ] {
+  let symbols = [
+    "Sunny": "sun.max", "Clear": "moon.stars", "Mostly clear": "cloud.sun",
+    "Partly cloudy": "cloud.sun", "Cloudy": "cloud", "Foggy": "cloud.fog",
+    "Thunderstorms": "cloud.bolt.rain", "Sleet": "cloud.sleet", "Snowy": "cloud.snow",
+    "Rainy": "cloud.rain",
+  ]
+  for label in labels {
     let view = faceView(.weather) { item in
       item.label = label
       item.value = "—"
-      item.symbol = label == "Off" ? "questionmark.circle" : "cloud.sun"
+      item.symbol = symbols[label] ?? "questionmark.circle"
     }
     let rep = try render(
       view,
       name: "intelligent-weather-\(label.replacingOccurrences(of: " ", with: "-").lowercased())")
     #expect(inkPixels(rep) > 10, "\(label)")
   }
-  let hot = faceView(.weather) { item in
-    item.label = "Sunny"
-    item.value = "104°F"
-    item.symbol = "sun.max"
+  for (label, value, symbol) in [
+    ("Sunny", "104°F", "sun.max"), ("Partly cloudy", "-12°F", "cloud.sun"),
+    ("Thunderstorms", "18°C", "cloud.bolt.rain"),
+  ] {
+    let view = faceView(.weather) { item in
+      item.label = label
+      item.value = value
+      item.symbol = symbol
+    }
+    let rep = try render(
+      view,
+      name:
+        "intelligent-weather-\(label.replacingOccurrences(of: " ", with: "-").lowercased())-value")
+    #expect(inkPixels(rep) > 10, "\(label) \(value)")
   }
-  #expect(inkPixels(try render(hot, name: "intelligent-weather-fahrenheit")) > 10)
 }
 
 // MARK: - Fixed width and rotation
@@ -632,6 +943,31 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(inkPixels(try render(view, name: "intelligent-after-cut-finished")) > 20)
 }
 
+@Test @MainActor func intelligentPausedAndCutFramesSnapshotStates() throws {
+  for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+    let label = appearance == .aqua ? "light" : "dark"
+    let paused = slotView(appearance: appearance)
+    paused.paused = true
+    paused.frame = .init(x: 0, y: 0, width: paused.preferredWidth, height: 24)
+    let pausedRep = try render(paused, name: "intelligent-paused-\(label)")
+    #expect(inkPixels(pausedRep) > 30)
+    let slot = slotView(appearance: appearance)
+    slot.frame = .init(x: 0, y: 0, width: slot.preferredWidth, height: 24)
+    let cut = RotateCut(from: .cpu, to: .memory, wraps: false)
+    let frames = try #require(slot.renderCutFrames(cut, scale: 2))
+    #expect(frames.count == RotateSlotView.advanceFrames + 1)
+    let middle = try #require(frames.dropFirst(frames.count / 2).first)
+    try saveSnapshot(middle, name: "intelligent-cut-mid-\(label)")
+    #expect(inkPixels(middle) > 30)
+    let wrap = RotateCut(from: .weather, to: .cpu, wraps: true)
+    let wrapFrames = try #require(slot.renderCutFrames(wrap, scale: 2))
+    #expect(wrapFrames.count == RotateSlotView.wrapFrames + 1)
+    let wrapMiddle = try #require(wrapFrames.dropFirst(wrapFrames.count / 2).first)
+    try saveSnapshot(wrapMiddle, name: "intelligent-cut-wrap-mid-\(label)")
+    #expect(inkPixels(wrapMiddle) > 30)
+  }
+}
+
 @Test @MainActor func intelligentCutFramesRenderBothFacesForEveryCut() throws {
   let view = slotView(appearance: .darkAqua)
   let readouts = view.readouts
@@ -889,20 +1225,38 @@ private func inkPixels(_ image: CGImage) -> Int {
     view.increaseContrastOverride = true
     let rep = try render(view, name: "intelligent-ic-\(dark ? "dark" : "light")")
     #expect(inkPixels(rep) > 20)
+    // Every face in its banded (or unbanded) state under Increase Contrast.
+    let banded: Set<Module> = [.cpu, .gpu, .memory, .disks, .sensors, .battery]
+    for module in rotateReadouts().compactMap(\.module) {
+      for band in banded.contains(module) ? [RotateBand.midHigh, .high] : [RotateBand.none] {
+        let face = faceView(module, appearance: name)
+        face.bands = [module: band]
+        face.increaseContrastOverride = true
+        let bandName = band == .high ? "high" : band == .midHigh ? "midhigh" : "none"
+        let bandRep = try render(
+          face,
+          name: "intelligent-ic-\(bandName)-\(module.rawValue)-\(dark ? "dark" : "light")")
+        #expect(inkPixels(bandRep) > 20, "\(module.title) \(bandName)")
+      }
+    }
   }
 }
 
 @Test @MainActor func intelligentFacesFillCompactAndTallMenuBarHeightsWithoutResizing() throws {
-  for module in [Module.cpu, .network, .sensors, .battery, .weather] {
-    let view = faceView(module)
-    let width = view.preferredWidth
-    for height in [22.0, 24.0, 37.0] {
-      view.frame = .init(x: 0, y: 0, width: width, height: height)
-      #expect(view.preferredWidth == width)
-      let rep = try render(
-        view, name: "intelligent-\(module.rawValue)-height-\(Int(height))", scale: 2)
-      #expect(rep.pixelsHigh == Int(height * 2))
-      #expect(inkPixels(rep) > 10, "\(module.title) at \(height)")
+  for module in rotateReadouts().compactMap(\.module) {
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      let label = appearance == .aqua ? "light" : "dark"
+      let view = faceView(module, appearance: appearance)
+      let width = view.preferredWidth
+      for height in [22.0, 24.0, 37.0] {
+        view.frame = .init(x: 0, y: 0, width: width, height: height)
+        #expect(view.preferredWidth == width)
+        let rep = try render(
+          view,
+          name: "intelligent-\(module.rawValue)-\(label)-height-\(Int(height))", scale: 2)
+        #expect(rep.pixelsHigh == Int(height * 2))
+        #expect(inkPixels(rep) > 10, "\(module.title) at \(height)")
+      }
     }
   }
 }
@@ -994,29 +1348,304 @@ private func inkPixels(_ image: CGImage) -> Int {
   }
 }
 
-@Test @MainActor func intelligentThermometerPathIsWellFormedAndRendersAt8x() throws {
-  let rect = NSRect(x: 0, y: 0, width: 10, height: 20)
-  let path = RotateSlotView.thermometerPath(in: rect)
-  let bulbRadius: CGFloat = 3.2
-  let halfWidth: CGFloat = 1.35
-  let center = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
-  let top = rect.maxY - 0.5
-  // Round cap covers its top centre (not a 270° notch).
-  #expect(path.contains(.init(x: center.x, y: top - 0.4)))
-  #expect(path.contains(.init(x: center.x, y: top - halfWidth)))
-  // Both sides of the full bulb are inside the outline, not cut by a chord.
-  #expect(path.contains(.init(x: center.x + bulbRadius - 0.4, y: center.y)))
-  #expect(path.contains(.init(x: center.x - bulbRadius + 0.4, y: center.y)))
-  #expect(path.contains(.init(x: center.x, y: center.y - bulbRadius + 0.4)))
-  #expect(!path.contains(.init(x: center.x + bulbRadius + 0.5, y: center.y)))
-  #expect(!path.contains(.init(x: center.x, y: top + 0.5)))
-  #expect(abs(path.bounds.minX - (center.x - bulbRadius)) < 0.05)
-  #expect(abs(path.bounds.maxX - (center.x + bulbRadius)) < 0.05)
-  #expect(abs(path.bounds.minY - (center.y - bulbRadius)) < 0.05)
-  #expect(abs(path.bounds.maxY - top) < 0.05)
+@Test @MainActor func intelligentSensorFaceRendersAt8x() throws {
   let view = faceView(.sensors)
   let rep = try render(view, name: "intelligent-sensor-temperature-8x", scale: 8)
   #expect(rep.pixelsWide == Int(ceil(view.bounds.width * 8)))
   #expect(rep.pixelsHigh == 192)
   #expect(inkPixels(rep) > 200)
+}
+
+@Test @MainActor func intelligentFacesRenderOnTheSharedGridWithMeasuredInk() throws {
+  let readouts = rotateReadouts()
+  let view = slotView(appearance: .aqua)
+  let count = view.readouts.count
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  var topInk: [Module: NSRect] = [:]
+  var bottomInk: [Module: NSRect] = [:]
+  var trailingInk: [Module: NSRect] = [:]
+  for cut in 0..<count {
+    if cut > 0 {
+      view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
+      view.interruptCut()
+    }
+    let module = try #require(readouts[cut].module)
+    if module == .battery { continue }
+    let geometry = try #require(view.currentFaceGeometry)
+    let contentMaxX = geometry.trailingBox.minX - RotateSlotView.trailingGap
+    let contentWidth = contentMaxX - geometry.contentOriginX
+    let topRect = NSRect(
+      x: geometry.contentOriginX, y: 12, width: contentWidth, height: 12)
+    let bottomRect = NSRect(
+      x: geometry.contentOriginX, y: 0, width: contentWidth, height: 12)
+    let rep = try render(view, name: "intelligent-grid-\(module.rawValue)")
+    let top = try #require(inkBounds(rep, in: topRect), "\(module.title) top label ink")
+    let bottom = try #require(inkBounds(rep, in: bottomRect), "\(module.title) bottom value ink")
+    // Every text row starts at the shared content origin and stays clear of trailing visuals.
+    #expect(top.minX >= geometry.contentOriginX - 0.25)
+    #expect(top.minX <= geometry.contentOriginX + 2.5, "\(module.title) top left \(top.minX)")
+    #expect(bottom.minX >= geometry.contentOriginX - 0.25)
+    #expect(
+      bottom.minX <= geometry.contentOriginX + 2.5, "\(module.title) bottom left \(bottom.minX)")
+    #expect(top.maxX <= contentMaxX + 0.5, "\(module.title) top collides trailing")
+    #expect(bottom.maxX <= contentMaxX + 0.5, "\(module.title) bottom collides trailing")
+    topInk[module] = top
+    bottomInk[module] = bottom
+    if module == .weather {
+      #expect(inkCount(rep, in: geometry.trailingBox) == 0)
+    } else {
+      let trailing = try #require(
+        inkBounds(rep, in: geometry.trailingBox.insetBy(dx: -1, dy: 0)),
+        "\(module.title) trailing ink")
+      trailingInk[module] = trailing
+      #expect(
+        trailing.maxX >= geometry.trailingRightEdge - 1.5,
+        "\(module.title) trailing right \(trailing.maxX) vs \(geometry.trailingRightEdge)")
+      #expect(
+        trailing.maxX <= geometry.trailingRightEdge + 1.5,
+        "\(module.title) trailing right overrun \(trailing.maxX)")
+      #expect(trailing.minX >= geometry.trailingBox.minX - 1.5, "\(module.title) trailing left")
+    }
+  }
+  // Measured 9 pt label tops match across faces at the shared label baseline.
+  let standardLabels: [Module] = [.cpu, .gpu, .memory, .disks, .sensors, .clock, .weather]
+  let labelTops = standardLabels.compactMap { topInk[$0]?.maxY }
+  #expect(labelTops.count == standardLabels.count)
+  #expect(
+    (labelTops.max() ?? 0) - (labelTops.min() ?? 0) <= 0.75,
+    "9 pt label ink tops: \(labelTops)")
+  // Measured standard-font numeric values share the same bottom baseline and cap top.
+  let valueBottoms = standardLabels.compactMap { bottomInk[$0]?.minY }
+  let valueTops = standardLabels.compactMap { bottomInk[$0]?.maxY }
+  #expect(
+    (valueBottoms.max() ?? 0) - (valueBottoms.min() ?? 0) <= 0.5,
+    "value bottom edges: \(valueBottoms)")
+  #expect(
+    (valueTops.max() ?? 0) - (valueTops.min() ?? 0) <= 0.5, "value top edges: \(valueTops)")
+  // Network's two rate rows share the same top/bottom row-centre pitch as text faces.
+  if let netTop = topInk[.network], let netBottom = bottomInk[.network] {
+    #expect(abs((netTop.midY - netBottom.midY) - 12) <= 0.75)
+    #expect(abs((netTop.minY - netBottom.minY) - 12) <= 0.75)
+    #expect(netTop.minY >= 0 && netBottom.minY >= 0)
+  } else {
+    Issue.record("network rows missing")
+  }
+  // Trailing visuals share one right edge across data faces.
+  let trailingRights = trailingInk.values.map(\.maxX)
+  #expect(trailingRights.count == 7)
+  #expect(
+    (trailingRights.max() ?? 0) - (trailingRights.min() ?? 0) <= 1.5,
+    "trailing right edges: \(trailingRights)")
+}
+
+@Test @MainActor func intelligentDescenderLabelsAndValuesStayUnclippedAtEveryHeight() throws {
+  let cases: [(Module, String, String, NSFont, NSFont)] = [
+    (
+      .weather, "Partly cloudy", "-12°F", .systemFont(ofSize: 9),
+      .monospacedDigitSystemFont(
+        ofSize: 11, weight: .regular)
+    ),
+    (
+      .weather, "Thunderstorms", "104°F", .systemFont(ofSize: 9),
+      .monospacedDigitSystemFont(
+        ofSize: 11, weight: .regular)
+    ),
+    (
+      .sensors, "FAN", "1200 rpm", .systemFont(ofSize: 9),
+      .monospacedDigitSystemFont(
+        ofSize: 11, weight: .regular)
+    ),
+    (
+      .sensors, "FAN", "9999 RPM", .systemFont(ofSize: 9),
+      .monospacedDigitSystemFont(
+        ofSize: 11, weight: .regular)
+    ),
+  ]
+  for height in [22.0, 24.0, 37.0] {
+    let barHeight = CGFloat(height)
+    for (module, label, value, labelFont, valueFont) in cases {
+      let view = faceView(module) { item in
+        item.label = label
+        item.value = value
+        item.progress = nil
+        item.isTemperatureSensor = false
+        item.historyMaximum = nil
+        item.values = []
+      }
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: barHeight)
+      let geometry = try #require(view.currentFaceGeometry)
+      let contentMaxX = geometry.trailingBox.minX - RotateSlotView.trailingGap
+      let contentWidth = contentMaxX - geometry.contentOriginX
+      let topRect = NSRect(
+        x: geometry.contentOriginX, y: barHeight / 2, width: contentWidth,
+        height: barHeight / 2)
+      let bottomRect = NSRect(
+        x: geometry.contentOriginX, y: 0, width: contentWidth, height: barHeight / 2)
+      let rep = try render(
+        view, name: "intelligent-descender-\(module.rawValue)-\(Int(height))", scale: 4)
+      let top = try #require(inkBounds(rep, in: topRect), "\(module) label at \(height)")
+      let bottom = try #require(inkBounds(rep, in: bottomRect), "\(module) value at \(height)")
+      #expect(top.minY >= 0 && top.maxY <= barHeight, "label clipped \(height) \(top)")
+      #expect(bottom.minY >= 0 && bottom.maxY <= barHeight, "value clipped \(height) \(bottom)")
+      #expect(top.maxX <= contentMaxX + 0.5 && bottom.maxX <= contentMaxX + 0.5)
+      let labelReference = try textInkBounds(
+        label, font: labelFont, origin: .init(x: 4, y: 10),
+        canvas: .init(x: 0, y: 0, width: 120, height: 40))
+      let valueReference = try textInkBounds(
+        value, font: valueFont, origin: .init(x: 4, y: 10),
+        canvas: .init(x: 0, y: 0, width: 120, height: 40))
+      #expect(
+        abs(top.height - labelReference.height) <= 0.5,
+        "\(module) label clipped at \(height): \(top.height) vs \(labelReference.height)")
+      #expect(
+        abs(bottom.height - valueReference.height) <= 0.5,
+        "\(module) value clipped at \(height): \(bottom.height) vs \(valueReference.height)")
+    }
+  }
+}
+
+@Test(arguments: MenuBarWeight.allCases) @MainActor
+func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBarWeight) throws {
+  let view = RotateSlotView()
+  view.weight = weight
+  view.appearance = NSAppearance(named: .aqua)
+  view.readouts = rotateReadouts()
+  view.tick(now: 0, clockOnly: false)
+  let count = view.readouts.count
+  for height in [22.0, 24.0, 37.0] {
+    view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: height)
+    let typography = view.typography
+    let faceX = CGFloat(RotateSlotMetrics.railReserve)
+    let faceWidth =
+      view.preferredWidth - CGFloat(RotateSlotMetrics.railReserve)
+      - CGFloat(RotateSlotMetrics.trailingPadding)
+    var expected: RotateFaceGeometry?
+    for cut in 0..<count {
+      if cut > 0 {
+        view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
+        view.interruptCut()
+      }
+      let geometry = try #require(view.currentFaceGeometry)
+      if let expected {
+        #expect(geometry == expected)
+      } else {
+        expected = geometry
+      }
+      #expect(geometry.iconBox.minX == faceX)
+      #expect(geometry.iconBox.width == 18)
+      #expect(
+        geometry.contentOriginX
+          == faceX + RotateSlotView.iconColumnWidth + RotateSlotView.iconGap)
+      #expect(geometry.trailingBox.width == 18)
+      #expect(geometry.trailingRightEdge == faceX + faceWidth)
+      let barHeight = CGFloat(height)
+      #expect(abs(geometry.labelCenterY - barHeight * 0.75) < 0.001)
+      #expect(abs(geometry.valueCenterY - barHeight * 0.25) < 0.001)
+      // Shared origin and baseline calculation for every face, including Network's
+      // smaller rate font on the same row centers.
+      #expect(
+        geometry.labelOriginY(for: typography.small)
+          == RotateFaceGeometry.originY(centerY: geometry.labelCenterY, font: typography.small))
+      #expect(
+        geometry.valueOriginY(for: typography.fonts[.standard]!)
+          == RotateFaceGeometry.originY(
+            centerY: geometry.valueCenterY, font: typography.fonts[.standard]!))
+      #expect(
+        geometry.labelOriginY(for: typography.networkFonts[.standard]!)
+          == RotateFaceGeometry.originY(
+            centerY: geometry.labelCenterY, font: typography.networkFonts[.standard]!))
+      #expect(
+        geometry.valueOriginY(for: typography.networkFonts[.standard]!)
+          == RotateFaceGeometry.originY(
+            centerY: geometry.valueCenterY, font: typography.networkFonts[.standard]!))
+      // The label line box fits inside the bar at every supported height; the value
+      // line box stays within the bar's top edge and its descender ink stays on-screen.
+      let labelLine = RotateFaceGeometry.lineHeight(for: typography.small)
+      let valueLine = RotateFaceGeometry.lineHeight(for: typography.fonts[.standard]!)
+      #expect(geometry.labelOriginY(for: typography.small) >= 0)
+      #expect(geometry.labelOriginY(for: typography.small) + labelLine <= barHeight + 0.001)
+      #expect(
+        geometry.valueOriginY(for: typography.fonts[.standard]!) + valueLine <= barHeight + 0.001)
+      let networkLine = RotateFaceGeometry.lineHeight(for: typography.networkFonts[.standard]!)
+      #expect(
+        geometry.valueOriginY(for: typography.networkFonts[.standard]!) + networkLine
+          <= barHeight + 0.001)
+    }
+  }
+}
+
+@Test @MainActor func intelligentTemplatesFitWidestTextInTheSharedContentColumn() throws {
+  let view = slotView(appearance: .aqua)
+  let faceWidth =
+    view.preferredWidth - CGFloat(RotateSlotMetrics.railReserve)
+    - CGFloat(RotateSlotMetrics.trailingPadding)
+  let contentWidth = faceWidth - RotateSlotView.gridChromeWidth
+  let small = view.typography.small
+  let value = view.typography.fonts[.standard]!
+  func width(_ string: String, _ font: NSFont) -> CGFloat {
+    ceil(view.size(string, font: font).width)
+  }
+  for label in RotateSlotView.weatherLabelTemplates {
+    #expect(width(label, small) <= contentWidth, "\(label)")
+  }
+  for template in ["CPU", "GPU", "MEM", "SSD", "SENSOR", "WED", "TinyStats"] {
+    #expect(width(template, small) <= contentWidth, "\(template)")
+  }
+  for template in ["100%", "100°C", "9999 RPM", "100°F", "-12°F", "00:00", "—"] {
+    #expect(width(template, value) <= contentWidth, "\(template)")
+  }
+  #expect(ceil(view.typography.networkStackWidths[.standard]!) <= contentWidth)
+}
+
+@Test @MainActor func intelligentFacesDrawModuleIconsAndTrailingVisualsInTheGrid() throws {
+  let readouts = rotateReadouts()
+  let view = slotView(appearance: .aqua)
+  let count = view.readouts.count
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  for cut in 0..<count {
+    if cut > 0 {
+      view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
+      view.interruptCut()
+    }
+    let item = readouts[cut]
+    let module = try #require(item.module)
+    let geometry = try #require(view.currentFaceGeometry)
+    let rep = try render(view, name: "intelligent-icon-\(module.rawValue)-\(cut)")
+    if module == .battery {
+      let ink = inkCount(
+        rep,
+        in: .init(
+          x: geometry.iconBox.minX, y: 0,
+          width: geometry.trailingRightEdge - geometry.iconBox.minX, height: 24))
+      #expect(ink > 80, "Battery icon face ink")
+      continue
+    }
+    #expect(inkCount(rep, in: geometry.iconBox) > 20, "\(module.title) icon column")
+    let content = NSRect(
+      x: geometry.contentOriginX, y: 0,
+      width: geometry.trailingBox.minX - RotateSlotView.trailingGap - geometry.contentOriginX,
+      height: 24)
+    #expect(inkCount(rep, in: content) > 20, "\(module.title) text column")
+    let trailing = inkCount(rep, in: geometry.trailingBox)
+    if module == .weather {
+      // Weather keeps the reserved trailing column honest and empty.
+      #expect(trailing == 0, "Weather trailing column")
+    } else {
+      #expect(trailing > 0, "\(module.title) trailing visual")
+    }
+  }
+}
+
+@Test @MainActor func intelligentBatteryFaceUsesHeightAndIsCentered() throws {
+  let view = faceView(.battery)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let rep = try render(view, name: "intelligent-battery-centered")
+  let faceX = CGFloat(RotateSlotMetrics.railReserve)
+  let faceWidth =
+    view.preferredWidth - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
+  let bounds = try #require(
+    inkBounds(rep, in: .init(x: faceX, y: 0, width: faceWidth, height: 24)))
+  #expect(abs(bounds.midX - (faceX + faceWidth / 2)) <= 2)
+  #expect(abs(bounds.midY - 12) <= 1.5)
+  #expect(bounds.height >= 24 * 0.5)
 }
