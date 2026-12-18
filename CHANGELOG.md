@@ -1,5 +1,19 @@
 # Changelog
 
+# [0.40.0](https://github.com/letsopen-ai/tinystats/compare/v0.39.1...v0.40.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* **menu-bar:** address Intelligent layout review findings ([6142928](https://github.com/letsopen-ai/tinystats/commit/614292889677f84154f4b76d2afa4056c2280d0e))
+* **menu-bar:** align Intelligent faces on a shared icon and text grid ([cb1cdf0](https://github.com/letsopen-ai/tinystats/commit/cb1cdf0a4b9de33b68f63be5ac1b9580760dabe2))
+* **menu-bar:** clamp custom clock descenders and aspect-fit Intelligent icons ([a12cd50](https://github.com/letsopen-ai/tinystats/commit/a12cd504130767351ce7fb84888e7d98132ec45b))
+
+
+### Features
+
+* **menu-bar:** replace Rotate with approved Intelligent layout ([99e9eea](https://github.com/letsopen-ai/tinystats/commit/99e9eea1b22628bf4c4b10b0b5c4d72f10764df3))
+
 ## [0.39.1](https://github.com/letsopen-ai/tinystats/compare/v0.39.0...v0.39.1) (2026-12-09)
 
 
