@@ -140,8 +140,15 @@ import TinyStatsCore
   static func readouts(settings: Settings, at date: Date) -> [MenuBarReadout] {
     settings.clockMenu.entries.prefix(ClockMenuSettings.limit).map { entry in
       var style = settings.style(for: .clock)
-      let content = style.showsClockTime ? content(entry, at: date) : nil
-      if style == .stacked && content?.second == nil { style = .value }
+      // Intelligent always shows the formatted clock content and ignores per-module
+      // style choices, so a saved Label/Icon style cannot blank custom clocks there.
+      let intelligent = settings.layout == .rotate
+      let content = (intelligent || style.showsClockTime) ? content(entry, at: date) : nil
+      if intelligent {
+        style = .stacked
+      } else if style == .stacked && content?.second == nil {
+        style = .value
+      }
       return .init(
         label: entry.title, value: content?.first.text ?? "", secondary: content?.second?.text,
         style: style,

@@ -100,8 +100,9 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     return [.adapter: adapter, .battery: example]
   }
   private var history: [HistoryPoint] = []
-  /// Live band evaluation for the static Rotate preview.
+  /// Live band evaluation for the static Intelligent preview.
   private var previewBands = RotateBandEngine()
+  private var previewLayout: MenuBarLayoutKind?
   private var sizeMenus: [Module: NSPopUpButton] = [:]
   private lazy var previewScroll = NSScrollView()
   private var styleMenus: [Module: MenuBarStylePicker] = [:]
@@ -119,6 +120,12 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   private let weightSelector = MenuBarWeightControl.control()
   private let layoutSelector = MenuBarLayoutIcons.control(includeRotate: true)
   private let styleOptions = NSStackView()
+  private var styleOptionsCollapsed = false
+  private var moduleHeaders: [Module: MenuBarStyleHeader] = [:]
+  private var moduleTools: [Module: NSView] = [:]
+  private let intelligentNote = SystemSettingsForm.text(
+    "Intelligent chooses the best display for each metric automatically. Per-module styles and fonts are used only by Separate and One."
+  )
   private lazy var styleDisclosure = NSButton(
     title: "Customize styles…", target: self, action: #selector(toggleStyleOptions))
   private let onlineTimeOptions = NSStackView()
@@ -326,7 +333,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     layoutSelector.target = self
     layoutSelector.action = #selector(layoutChanged)
     layoutSelector.setAccessibilityLabel("Menu bar layout")
-    for (index, title) in ["Separate", "One", "Rotate"].enumerated() {
+    for (index, title) in ["Separate", "One", "Intelligent"].enumerated() {
       layoutSelector.setToolTip(title, forSegment: index)
     }
     layoutSelector.heightAnchor.constraint(lessThanOrEqualToConstant: Self.menuBarToolsHeightBudget)
@@ -359,6 +366,9 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     styleOptions.orientation = .vertical
     styleOptions.alignment = .leading
     styleOptions.spacing = 10
+    intelligentNote.identifier = NSUserInterfaceItemIdentifier("menu-bar-intelligent-note")
+    intelligentNote.setAccessibilityLabel("Intelligent layout explanation")
+    intelligentNote.isHidden = true
     sensor.target = self
     sensor.action = #selector(sensorChanged)
     sensor.setAccessibilityLabel("Menu bar sensor")
@@ -401,6 +411,8 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
       }
       tool?.identifier = NSUserInterfaceItemIdentifier("menu-bar-\(module.rawValue)-tools")
       let header = MenuBarStyleHeader(identity: identity, size: size, tool: tool)
+      moduleHeaders[module] = header
+      if let tool { moduleTools[module] = tool }
       var contents: [NSView] = [header, popup]
       if module == .battery {
         let visibility = PowerVisibilityPicker(
@@ -416,6 +428,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
       editor.orientation = .vertical
       editor.alignment = .leading
       editor.spacing = 8
+      editor.detachesHiddenViews = true
       // The visibility group is its own block: extra air above it (its bottom padding adds
       // the space below), so it never reads as part of the style grid.
       if module == .battery { editor.setCustomSpacing(14, after: header) }
@@ -438,7 +451,7 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     layoutTitle.font = .systemFont(ofSize: 13, weight: .medium)
     layoutTitle.textColor = .secondaryLabelColor
     layoutSelector.setAccessibilityTitleUIElement(layoutTitle)
-    let layoutHelp = form.text("Separate, one, or one rotating slot.")
+    let layoutHelp = form.text("Separate, One, or Intelligent.")
     let layoutChoice = NSStackView(views: [
       form.controls([layoutTitle, layoutSelector]), layoutHelp,
     ])
@@ -473,7 +486,9 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     layoutSection.identifier = NSUserInterfaceItemIdentifier("menu-bar-layout-section")
     _ = SystemSettingsForm(
       in: menuBarPage,
-      views: [layoutSection, customization, styleDisclosure, styleOptions])
+      views: [
+        layoutSection, intelligentNote, customization, styleDisclosure, styleOptions,
+      ])
     selectStyleModule(selectedStyleModule)
     updateLayoutSelection()
   }
@@ -482,7 +497,14 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     guard module != .overview else { return }
     selectedStyleModule = module
     customization.select(module)
-    for (candidate, editor) in moduleEditors { editor.isHidden = candidate != module }
+    if settings.layout == .rotate {
+      for (candidate, editor) in moduleEditors {
+        // Intelligent keeps only the non-style data choices (sensor + power visibility).
+        editor.isHidden = !(candidate == .sensors || candidate == .battery)
+      }
+    } else {
+      for (candidate, editor) in moduleEditors { editor.isHidden = candidate != module }
+    }
     // NSStackView may discard cross-view constraints when detaching a hidden editor.
     if let editor = moduleEditors[module] {
       if !styleOptions.constraints.contains(where: {
@@ -496,7 +518,9 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
     styleOptions.needsLayout = true
   }
   @objc private func toggleStyleOptions() {
+    guard settings.layout != .rotate else { return }
     styleOptions.isHidden.toggle()
+    styleOptionsCollapsed = styleOptions.isHidden
     styleDisclosure.title =
       styleOptions.isHidden ? "Customize styles…" : "Hide styles"
     styleDisclosure.image = NSImage(
@@ -526,6 +550,31 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
   private func updateLayoutSelection() {
     weightSelector.selectedSegment = MenuBarWeight.allCases.firstIndex(of: settings.menuBarWeight)!
     layoutSelector.selectedSegment = MenuBarLayoutKind.allCases.firstIndex(of: settings.layout)!
+    updateStyleControlsVisibility()
+  }
+
+  /// In Intelligent the per-module style/font editor is hidden (its saved values stay
+  /// untouched); only readout membership/order, global Weight, the sensor choice and
+  /// power-source visibility remain available.
+  private func updateStyleControlsVisibility() {
+    let intelligent = settings.layout == .rotate
+    intelligentNote.isHidden = !intelligent
+    styleDisclosure.isHidden = intelligent
+    styleOptions.isHidden = intelligent ? false : styleOptionsCollapsed
+    for (_, picker) in styleMenus { picker.isHidden = intelligent }
+    for (_, size) in sizeMenus { size.isHidden = intelligent }
+    for (_, header) in moduleHeaders { header.setStyleControlsHidden(intelligent) }
+    for (module, tool) in moduleTools {
+      tool.isHidden = intelligent && module != .sensors
+    }
+    for (module, editor) in moduleEditors {
+      if intelligent {
+        editor.isHidden = !(module == .sensors || module == .battery)
+      } else {
+        editor.isHidden = module != selectedStyleModule
+      }
+    }
+    styleOptions.needsLayout = true
   }
 
   func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
@@ -743,8 +792,15 @@ final class PreferencesController: NSWindowController, NSWindowDelegate, NSTabVi
         module: $0, snapshot: latest, settings: settings, history: history, clockDate: clockDate)
     }
     let layout = settings.layout
+    if previewLayout != layout {
+      // Entering/leaving Intelligent drops preview hysteresis so stale bands cannot show.
+      if previewLayout == .rotate || layout == .rotate {
+        previewBands = RotateBandEngine()
+      }
+      previewLayout = layout
+    }
     if layout == .rotate {
-      // The Rotate preview is static: it shows the first readout, with live band colours.
+      // The Intelligent preview is static: it shows the first readout, with live bands.
       preview.rotatePreviewBands = previewBands.evaluate(latest, now: latest.uptime)
     }
     preview.update(

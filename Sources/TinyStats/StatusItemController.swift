@@ -12,9 +12,9 @@ import TinyStatsCore
   private var orderObservation = MenuBarOrderObservation()
   private var rebuilding = false
   private var separateItems = true
-  /// Rotate layout: one item that cycles through the readouts (implies !separateItems).
+  /// Intelligent layout: one item that cycles through the readouts (implies !separateItems).
   private var rotate = false
-  /// Band evaluation for the Rotate slot, on the sampler's monotonic clock.
+  /// Band evaluation for the Intelligent slot, on the sampler's monotonic clock.
   private var bandEngine = RotateBandEngine()
   private(set) var rotateBands: [Module: RotateBand] = [:]
   private var weight: MenuBarWeight?
@@ -66,19 +66,19 @@ import TinyStatsCore
       }
     // One's keyboard/VoiceOver fallback is the first module actually drawn, including the
     // TinyStats overview that replaces an all-hidden list, never a hidden module. The
-    // Rotate slot opens the overall summary from anywhere on the item.
+    // Intelligent slot targets the readout currently on screen (or its safe fallback).
     guard !separateItems else { return base }
-    let fallback: Module
-    if rotate {
-      fallback = .overview
-    } else if let first = presentedCombined.first {
-      fallback = first
-    } else {
-      return base
-    }
     return base.map { target in
       var target = target
-      target.module = fallback
+      if rotate {
+        if let slot = target.readout as? RotateSlotView {
+          target.module = slot.routedModule
+        } else {
+          target.module = .overview
+        }
+      } else if let first = presentedCombined.first {
+        target.module = first
+      }
       return target
     }
   }
@@ -224,14 +224,14 @@ import TinyStatsCore
       separateItems ? separateModules(settings).map { [$0] } : Self.groups(for: settings)
     for group in groups.reversed() {
       guard let module = group.first else { continue }
-      // The Rotate slot is one native item opening the overall summary.
+      // The Intelligent slot is one native item; its current readout defines the click target.
       makeItem(rotate ? .overview : module)
     }
   }
 
-  /// Adopts a layout. Entering or leaving Rotate drops the band state: a band (or a
-  /// pending onset) from before hours in another layout must not show for the first
-  /// seconds, or skip the sustained wait, when Rotate comes back.
+  /// Adopts a layout. Entering or leaving Intelligent drops the band and rotation state:
+  /// a band (or a pending onset) from before hours in another layout must not show for
+  /// the first seconds, or skip the sustained wait, when Intelligent comes back.
   func applyLayout(_ layout: MenuBarLayoutKind) {
     let wasRotating = rotate
     separateItems = layout == .separate
@@ -239,11 +239,17 @@ import TinyStatsCore
     if wasRotating != rotate {
       bandEngine = RotateBandEngine()
       rotateBands = [:]
+      for entry in items {
+        (entry.readout as? RotateSlotView)?.resetRotation()
+      }
+      for target in suppliedTargets ?? [] {
+        (target.readout as? RotateSlotView)?.resetRotation()
+      }
     }
   }
 
-  /// Pushes the dropdown's presence to the Rotate slot at once, so opening it mid-cut jumps
-  /// the cut to its end state and rotation freezes without waiting for the next tick.
+  /// Pushes the dropdown's presence to the Intelligent slot at once, so opening it mid-cut
+  /// jumps the cut to its end state and rotation freezes without waiting for the next tick.
   func setPopoverOpen(_ open: Bool) {
     for target in targets {
       (target.readout as? RotateSlotView)?.popoverOpen = open
@@ -395,12 +401,8 @@ import TinyStatsCore
       item.length = view.preferredWidth
       if let button = item.button { view.frame = button.bounds }
       view.needsDisplay = true
-      if let view = view as? RotateSlotView {
-        // Clicking the rotating slot opens the overall summary, so the label speaks the
-        // rotation: the readout on screen, its position and every elevated readout.
-        item.button?.toolTip =
-          "TinyStats\(paused ? " · paused":"") — click for the system overview; right-click for options"
-        item.button?.setAccessibilityLabel("TinyStats: \(view.spokenSummary())")
+      if view is RotateSlotView {
+        // The shared refresh below updates tooltip/accessibility for the current readout.
         continue
       }
       let title = modules.map {
@@ -410,7 +412,30 @@ import TinyStatsCore
         "TinyStats\(paused ? " · paused":"") — click for details; right-click for options"
       item.button?.setAccessibilityLabel("TinyStats \(title)")
     }
+    if rotate { refreshRotateChrome(paused: paused) }
   }
+
+  /// Refresh the Intelligent item's tooltip and accessibility label/help from the readout
+  /// currently displayed. Called after each sampler update and immediately after a
+  /// pointer-over scroll switch, so click routing and spoken chrome never disagree.
+  func refreshRotateChrome(paused: Bool) {
+    for target in targets {
+      guard let slot = target.readout as? RotateSlotView else { continue }
+      let current = slot.routedModule
+      target.button.toolTip = Self.intelligentToolTip(module: current, paused: paused)
+      target.button.setAccessibilityLabel("TinyStats: \(slot.spokenSummary())")
+      target.button.setAccessibilityHelp(Self.intelligentHelp(module: current))
+    }
+  }
+
+  static func intelligentToolTip(module: Module, paused: Bool) -> String {
+    "TinyStats\(paused ? " · paused":"") — click for \(module.title) details; scroll to switch; right-click for options"
+  }
+
+  static func intelligentHelp(module: Module) -> String {
+    "Scroll over the item to switch readouts; click for \(module.title) details; right-click for options."
+  }
+
   func updatePreviewContext(_ preferences: PreferencesController, paused: Bool) {
     let order =
       (orderObservation.pendingEnforcedOrder == nil && !rebuilding ? observedOrder : nil) ?? []

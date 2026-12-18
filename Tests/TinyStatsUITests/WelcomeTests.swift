@@ -1020,7 +1020,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   }
 }
 
-@Test @MainActor func welcomeTourLeavesARotateProfileThroughSeparateAndOne() throws {
+@Test @MainActor func welcomeTourLeavesAnIntelligentProfileThroughSeparateAndOne() throws {
   _ = NSApplication.shared
   var settings = Settings()
   settings.readouts = [.cpu, .memory, .network]
@@ -1032,17 +1032,17 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   let root = try #require(controller.window?.contentView)
   let presets = try #require(welcomeViews(root).compactMap { $0 as? NSSegmentedControl }.first)
   let preview = try #require(welcomeViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
-  // A Rotate profile shows neither Separate nor One as selected, and previews one group.
+  // An Intelligent profile shows neither Separate nor One as selected, and previews one group.
   #expect(presets.selectedSegment == -1)
   #expect(preview.renderers.count == 1)
   #expect(settings.layout == .rotate)
-  // Choosing Separate really leaves Rotate and the preview follows.
+  // Choosing Separate really leaves Intelligent and the preview follows.
   presets.selectedSegment = 0
   try welcomeActivate(presets)
   #expect(settings.layout == .separate && settings.menuBarLayout == nil)
   #expect(settings.separateItems)
   #expect(preview.renderers.count == settings.readouts.count)
-  // Back into Rotate by saved settings, then One.
+  // Back into Intelligent by saved settings, then One.
   settings.layout = .rotate
   let reopened = WelcomeController(settings: { settings }, initialStep: 1)
   defer { reopened.close() }

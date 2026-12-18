@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private var historyPresentationTransitions = PresentationTransitions()
   private var closingPopover: NSPopover?
   private var pendingStatusOpen: (module: Module, button: NSView)?
+  private var statusScrollMonitor: Any?
   private let clickTrace: MenuBarClickTrace
   private let presentationReporter: ((Bool) -> Void)?
   private let cycleReporter: ((PopoverCycleProbe.Event) -> Void)?
@@ -151,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     updater?.onChange = { [weak self] value in self?.updatePresentation(value) }
     rebuildItems()
     setupMenu()
+    installStatusScrollMonitor()
     let worker = MonitorWorker(
       historyStore: ApplicationStartup.historyStore(),
       clock: { [weak self] date in self?.receiveClock(date) },
@@ -741,7 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     popover.contentViewController = detail
     popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
     let shown = popover.isShown
-    // The Rotate slot freezes and jumps a running cut to its end state right now, not on
+    // The Intelligent slot freezes and jumps a running cut to its end state right now, not on
     // the next sampler tick.
     statusItems.setPopoverOpen(shown)
     worker?.setDetails(shown, module: detail.selected)
@@ -981,7 +983,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   }
   func applicationWillTerminate(_ notification: Notification) {
     popoverInteraction.stop()
+    if let statusScrollMonitor {
+      NSEvent.removeMonitor(statusScrollMonitor)
+      self.statusScrollMonitor = nil
+    }
     lifecycleObservers.stop()
+  }
+
+  /// App-local scroll passing (no global monitor): only scroll events over the
+  /// Intelligent status item are consumed; everything else receives the event unchanged.
+  private func installStatusScrollMonitor() {
+    guard statusScrollMonitor == nil else { return }
+    statusScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) {
+      [weak self] event in
+      let consume = MainActor.assumeIsolated {
+        self?.handleStatusScrollEvent(event) ?? false
+      }
+      return consume ? nil : event
+    }
+  }
+
+  private func handleStatusScrollEvent(_ event: NSEvent) -> Bool {
+    guard event.type == .scrollWheel, let screen = scrollScreenPoint(event) else { return false }
+    let delta = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.deltaY
+    return handleStatusScroll(
+      deltaY: Double(delta), precise: event.hasPreciseScrollingDeltas,
+      phase: Self.scrollPhase(event.phase), momentum: !event.momentumPhase.isEmpty,
+      timestamp: event.timestamp, screenPoint: screen)
+  }
+
+  /// Prefer the event's own status-window coordinates when trustworthy, otherwise the
+  /// handling-time cursor. This never guesses foreign window coordinates.
+  private func scrollScreenPoint(_ event: NSEvent) -> NSPoint? {
+    if let window = event.window,
+      statusItems.targets.contains(where: { $0.button.window === window })
+    {
+      let converted = window.convertPoint(toScreen: event.locationInWindow)
+      if converted.x.isFinite, converted.y.isFinite { return converted }
+    }
+    let cursor = statusItems.mouseLocation()
+    return cursor.x.isFinite && cursor.y.isFinite ? cursor : nil
+  }
+
+  static func scrollPhase(_ phase: NSEvent.Phase) -> RotateScrollPhase {
+    if phase.contains(.began) { return .began }
+    if phase.contains(.changed) { return .changed }
+    if phase.contains(.ended) { return .ended }
+    if phase.contains(.cancelled) { return .cancelled }
+    return .none
+  }
+
+  /// Pure routing entry for the status-item scroll gesture (used by tests and the local
+  /// monitor): only scroll travel over the Intelligent item is consumed.
+  @discardableResult func handleStatusScroll(
+    deltaY: Double, precise: Bool, phase: RotateScrollPhase, momentum: Bool,
+    timestamp: Double, screenPoint: NSPoint
+  ) -> Bool {
+    guard settings.layout == .rotate, popover?.isShown != true else { return false }
+    guard
+      let target = statusItems.targets.first(where: { target in
+        target.readout is RotateSlotView
+          && PopoverInteraction.screenRect(of: target.button)?.contains(screenPoint) == true
+      }),
+      let slot = target.readout as? RotateSlotView
+    else { return false }
+    if slot.handleScroll(
+      deltaY: deltaY, precise: precise, phase: phase, momentum: momentum, timestamp: timestamp,
+      now: ProcessInfo.processInfo.systemUptime)
+    {
+      statusItems.refreshRotateChrome(paused: paused)
+    }
+    return true
   }
   @objc private func showWelcome() {
     WelcomePresentation.recordShown(in: Self.preferenceStore)

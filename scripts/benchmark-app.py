@@ -129,7 +129,7 @@ def presentation_result(presentation, kind):
         result[name + "_opening_verified"] = presentation.was_shown if active else None
     return result
 
-# Shared by --menubar-mixed, --menubar-rotate and --menubar-one.
+# Shared by --menubar-mixed, --menubar-rotate (the legacy flag name for Intelligent) and --menubar-one.
 MENUBAR_READOUTS = ["cpu", "gpu", "memory", "disks", "network", "sensors", "battery", "clock"]
 
 def menubar_layout(args):
@@ -137,8 +137,9 @@ def menubar_layout(args):
     return "rotate" if args.menubar_rotate else "one" if args.menubar_one else None
 
 def menubar_layout_settings(layout):
-    # Styles, sizes and weight stay unset so both layouts use the app's defaults. Only Rotate
-    # is saved as menuBarLayout; One is separateItems=false with that key absent.
+    # Styles, sizes and weight stay unset so both layouts use the app's defaults. Only Intelligent
+    # is saved as menuBarLayout (raw value "rotate" for compatibility); One is separateItems=false
+    # with that key absent.
     settings = dict(readouts=list(MENUBAR_READOUTS), separateItems=False)
     if layout == "rotate":
         settings["menuBarLayout"] = "rotate"
@@ -261,8 +262,8 @@ def main():
     parser.add_argument("--after-close", action="store_true", help="Launch the preview; close it manually during warm-up to measure retained memory")
     parser.add_argument("--rules", action="store_true", help="Evaluate 32 enabled, non-firing rules in an isolated preferences suite")
     parser.add_argument("--menubar-mixed", action="store_true", help="Exercise eight readouts with mixed graph, gauge, battery and text styles")
-    parser.add_argument("--menubar-rotate", action="store_true", help="Rotate layout: one status item rotating through eight default-style readouts; closed-popover workload only")
-    parser.add_argument("--menubar-one", action="store_true", help="One layout: the same eight default-style readouts in one shared status item, for comparison with --menubar-rotate")
+    parser.add_argument("--menubar-rotate", action="store_true", help="Intelligent layout (persisted as rotate): one status item cycling through eight purpose-built readouts; closed-popover workload only")
+    parser.add_argument("--menubar-one", action="store_true", help="One layout: the same eight default-style readouts in one shared status item, for comparison with --menubar-rotate (Intelligent)")
     parser.add_argument("--calendar-events", action="store_true", help="Enable the agenda in isolated preferences without requesting Calendar permission")
     parser.add_argument("--calendar-first-weekday", type=int, choices=range(1, 8), help="Override the Time calendar week start: Sunday=1 through Saturday=7")
     parser.add_argument("--battery-formats", action="store_true", help="Seed battery state presets; manually open Battery formats and choose Example On battery during Settings warm-up")

@@ -9,7 +9,10 @@ struct MenuBarReadout {
   var charging = false
   var batteryAbsent = false
   var batteryShowsValue = false
-  /// On battery at 20% or below: the Rotate slot shows the Power glyph's low face. Decided
+  /// Sensors: the selected metric is a temperature (0–120 °C gauge applies) rather than
+  /// a fan/power/voltage/current reading. Never inferred from a missing value.
+  var isTemperatureSensor = false
+  /// On battery at 20% or below: the Intelligent Power face never shows a fuller battery. Decided
   /// from the battery reading's power source, never from the charging state alone.
   var powerLowFace = false
   var progress: Double?
@@ -22,7 +25,7 @@ struct MenuBarReadout {
   var isNetwork = false
   var module: Module? = nil
 
-  /// A readout whose current value is missing is skipped by the Rotate layout: it is
+  /// A readout whose current value is missing is skipped by the Intelligent layout: it is
   /// never shown as a fabricated zero and gets no dot.
   var hasReading: Bool {
     if module == .network {
@@ -64,6 +67,7 @@ struct MenuBarReadout {
     var value = "—"
     var secondary: String?
     var progress: Double?
+    var temperatureSensor = false
     var key: KeyPath<HistoryPoint, Double?>?
     switch module {
     case .cpu:
@@ -92,9 +96,14 @@ struct MenuBarReadout {
       if let sensor = s.sensor(for: settings.sensorKey) {
         label = sensor.menuLabel
         value = sensor.formatted(fahrenheit: settings.fahrenheit, compact: true)
-        if sensor.kind == .temperature { progress = sensor.value / 120 * 100 }
+        if sensor.kind == .temperature {
+          progress = sensor.value / 120 * 100
+          temperatureSensor = true
+        }
       } else {
         label = "SENSOR"
+        temperatureSensor =
+          settings.sensorKey == "cpu" || settings.sensorKey.hasPrefix("T")
       }
     case .battery:
       let reading = s.batteries.first
@@ -169,6 +178,7 @@ struct MenuBarReadout {
       batteryAbsent: module == .battery && s.batteries.isEmpty,
       batteryShowsValue: module == .battery && style == .battery
         && settings.batteryMenu.showIconValue,
+      isTemperatureSensor: module == .sensors && temperatureSensor,
       powerLowFace: module == .battery && RotateBandEngine.powerUsesLowFace(s.batteries),
       progress: progress, historyMaximum: historyMaximum,
       values: values,
@@ -193,7 +203,7 @@ struct MenuBarReadout {
 
 /// One immediate-mode view per status button. Symbols and fonts are bounded shared caches;
 /// graphs reuse the sampled history. No layers, animations or additional timers.
-/// The Rotate layout subclasses it to draw the rotating single slot from the same
+/// The Intelligent layout subclasses it to draw the single full-height face from the same
 /// `readouts` deliveries.
 @MainActor class MenuBarReadoutView: SystemStyledView {
   var readouts: [MenuBarReadout] = []
@@ -700,7 +710,7 @@ struct MenuBarReadout {
         y: floor(rect.midY - extent.height / 2)),
       withAttributes: attributes)
   }
-  private func symbol(_ name: String, in rect: NSRect, color: NSColor) {
+  func symbol(_ name: String, in rect: NSRect, color: NSColor) {
     guard let image = typography.symbols[name] else { return }
     let target = NSRect(
       x: rect.midX - min(16, rect.width) / 2,

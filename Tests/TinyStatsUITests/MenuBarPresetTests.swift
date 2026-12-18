@@ -32,7 +32,7 @@ import Testing
   let control = try layoutControl(root, "Menu bar layout")
   #expect(control.selectedSegment == 0)
   #expect(control.segmentCount == 3)
-  #expect((0..<3).map { control.toolTip(forSegment: $0) } == ["Separate", "One", "Rotate"])
+  #expect((0..<3).map { control.toolTip(forSegment: $0) } == ["Separate", "One", "Intelligent"])
   #expect(
     (0..<3).allSatisfy {
       control.label(forSegment: $0)?.isEmpty != false && control.image(forSegment: $0) != nil
@@ -62,8 +62,8 @@ import Testing
   #expect(
     try layoutControl(#require(reopened.window?.contentView), "Menu bar layout").selectedSegment
       == 1)
-  // The third choice shows the Rotate slot in the live preview and never migrates the
-  // saved Separate/One choice (One was the last selection before it).
+  // The third choice shows the Intelligent slot in the live preview and never migrates
+  // the saved Separate/One choice (One was the last selection before it).
   control.selectedSegment = 2
   try layoutActivate(control)
   var rotating = settings
@@ -174,7 +174,7 @@ import Testing
   defer { controller.close() }
   let root = try #require(controller.window?.contentView)
   for (label, titles) in [
-    ("Menu bar layout", ["Separate", "One", "Rotate"])
+    ("Menu bar layout", ["Separate", "One", "Intelligent"])
   ] {
     let control = try layoutControl(root, label)
     #expect(

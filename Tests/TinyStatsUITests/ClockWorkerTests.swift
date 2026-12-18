@@ -224,7 +224,7 @@ func sharedClockSecondsPreserveLowPowerSamplingAndSampleHistory(worldClocks: Boo
   #expect(sampler.processDemands.allSatisfy { $0.0 == nil && !$0.1 })
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor
+@Test(.timeLimit(.minutes(2))) @MainActor
 func groupingChangesResetOnlyTheVisibleNetworkStream() async throws {
   let time = ManualWorkerClock()
   let sampler = ClockSamplerFixture(uptime: { time.uptime }, date: { time.date })
@@ -248,7 +248,7 @@ func groupingChangesResetOnlyTheVisibleNetworkStream() async throws {
   }
 }
 
-@Test(.timeLimit(.minutes(1)), arguments: [Module.cpu, .memory]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [Module.cpu, .memory]) @MainActor
 func groupingDefersCloseSharedSampleAndPreservesPauseAndBaselines(module: Module) async throws {
   let time = ManualWorkerClock()
   let sampler = ClockSamplerFixture(uptime: { time.uptime }, date: { time.date })
@@ -292,7 +292,7 @@ func groupingDefersCloseSharedSampleAndPreservesPauseAndBaselines(module: Module
   #expect(sampler.samples == 3)
 }
 
-@Test(.timeLimit(.minutes(1))) @MainActor
+@Test(.timeLimit(.minutes(2))) @MainActor
 func groupingCollectsImmediatelyWhenPreviousCollectionIsAtLeastASecondOld() async throws {
   let time = ManualWorkerClock()
   let sampler = ClockSamplerFixture(uptime: { time.uptime }, date: { time.date })

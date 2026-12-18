@@ -3,7 +3,7 @@ import AppKit
 @testable import TinyStats
 @testable import TinyStatsCore
 
-/// Deterministic fixtures for the Rotate slot; nothing here touches the real menu bar.
+/// Deterministic fixtures for the Intelligent slot; nothing here touches the real menu bar.
 @MainActor func rotateReadouts() -> [MenuBarReadout] {
   func readout(
     _ module: Module, label: String, value: String, secondary: String? = nil,
@@ -15,6 +15,33 @@ import AppKit
     item.charging = charging
     item.powerLowFace = powerLowFace
     item.isNetwork = module == .network
+    switch module {
+    case .cpu, .gpu:
+      item.historyMaximum = 100
+      item.values = [nil, 0, 18, 35, nil, 22, 41, 23]
+    case .memory:
+      item.historyMaximum = 100
+      item.values = [nil, 40, 52, 58]
+    case .disks:
+      item.historyMaximum = 100
+      item.values = [nil, 55, 62]
+    case .network:
+      item.historyMaximum = nil
+      item.values = [nil, 0, 120_000, 512, 900, 512]
+      item.secondValues = [nil, 0, 4_000, 2_000, 2_000]
+    case .sensors:
+      item.isTemperatureSensor = true
+      item.historyMaximum = 100
+      item.values = [nil, 30, 45, 52]
+    case .battery:
+      item.historyMaximum = 100
+      item.values = [nil, 22, 18]
+    case .clock, .weather, .overview:
+      break
+    }
+    if module == .weather {
+      item.symbol = "sun.max"
+    }
     return item
   }
   return [
@@ -26,7 +53,7 @@ import AppKit
     readout(.sensors, label: "CPU", value: "52°", progress: 52),
     readout(.battery, label: "BAT", value: "18%", progress: 18, powerLowFace: true),
     readout(.clock, label: "FRI", value: "12:41"),
-    readout(.weather, label: "OUT", value: "18°"),
+    readout(.weather, label: "Sunny", value: "18°"),
   ]
 }
 
@@ -41,14 +68,16 @@ import AppKit
 }
 
 /// A slot with live-style input, advanced by whole dwells. `cuts` is the number of
-/// completed rotation cuts (0 shows the first readout, 2 the third, 8 the last).
+/// completed rotation cuts (0 shows the first available/elevated readout).
 @MainActor func slotView(
-  appearance: NSAppearance.Name, cuts: Int = 0, readouts: [MenuBarReadout]? = nil
+  appearance: NSAppearance.Name, cuts: Int = 0, readouts: [MenuBarReadout]? = nil,
+  bands: [Module: RotateBand] = [:], animatesCuts: Bool = false
 ) -> RotateSlotView {
   let view = RotateSlotView()
+  view.animatesCuts = animatesCuts
   view.appearance = NSAppearance(named: appearance)
   view.readouts = readouts ?? rotateReadouts()
-  view.bands = rotateBands()
+  view.bands = bands
   view.tick(now: 0, clockOnly: false)
   if cuts > 0 {
     for cut in 1...cuts {

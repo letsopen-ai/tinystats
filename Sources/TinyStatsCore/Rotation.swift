@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Bands
 
-/// Severity band for a readout in the Rotate layout. `none` covers low, mid and unbanded
+/// Severity band for a readout in the Intelligent layout. `none` covers low, mid and unbanded
 /// readouts: colour speaks only from mid-high up, by the approved round-5 design.
 public enum RotateBand: Int, Comparable, Sendable, Equatable {
   case none = 0
@@ -242,71 +242,305 @@ public struct RotateCut: Equatable, Sendable {
   }
 }
 
-/// Rotation state for the Rotate layout's single slot. The dwell is about 4 seconds,
+/// Rotation state for the Intelligent layout's single slot. The dwell is about 4 seconds,
 /// advanced only by the caller's existing sampler ticks: a tick cuts at the first
 /// opportunity at which at least `dwell` seconds of monotonic time have elapsed since
 /// the last cut (with 5 s or 10 s cadence that is every tick). Unavailable readouts are
 /// skipped and get no dot; Overview is excluded by the caller. While `frozen` (pointer
 /// over the item, or the summary dropdown open) no cut is made and the dwell clock keeps
 /// running, so the rotation resumes on the first eligible tick after unfreezing.
+///
+/// Anomaly priority: when one or more enabled/available readouts carry an elevated
+/// (`midHigh` or `high`) band, the slot enters attention mode. An elevated readout that
+/// appears while a normal readout is showing preempts at the next sampler tick without
+/// waiting for the normal dwell; elevated readouts stay on screen while elevated and
+/// rotate among themselves at the normal dwell, highest severity first with ties in
+/// menu-bar order. When no available elevated readout remains, normal rotation resumes
+/// from the readout on screen. Missing/unavailable elevated readouts are not shown and
+/// never count as recovery (the band engine owns that hysteresis).
 public struct RotateAdvancer: Sendable, Equatable {
   public static let dwell: Double = 4
 
   public private(set) var current: Module?
+  /// Index into the module/readout order supplied on the last tick or scroll step.
+  /// Duplicate modules (multiple custom clock entries) therefore remain distinct turns.
+  public private(set) var currentIndex: Int?
+  /// Outgoing index for the most recent cut, so a duplicate clock can animate its own
+  /// outgoing content to its own incoming content.
+  public private(set) var previousIndex: Int?
   private var lastCutAt: Double?
 
   public init() {}
 
-  /// One sampler tick. `order` is the enabled menu-bar order; `unavailable` readouts are
-  /// skipped for that turn. The first tick shows the first available readout without a
-  /// cut. A readout that left the enabled order entirely is replaced silently.
+  private static func availableIndices(order: [Module], unavailable: Set<Module>) -> [Int] {
+    order.indices.filter { !unavailable.contains(order[$0]) }
+  }
+
+  private static func elevatedIndices(
+    order: [Module], available: [Int], bands: [Module: RotateBand]
+  ) -> [Int] {
+    available.filter { (bands[order[$0]] ?? .none).isElevated }
+      .sorted { left, right in
+        let leftBand = bands[order[left]] ?? .none
+        let rightBand = bands[order[right]] ?? .none
+        if leftBand != rightBand { return leftBand > rightBand }
+        return left < right
+      }
+  }
+
+  private mutating func resolvedCurrentIndex(in order: [Module]) -> Int? {
+    if let index = currentIndex, order.indices.contains(index), let current,
+      order[index] == current
+    {
+      return index
+    }
+    guard let current, let index = order.firstIndex(of: current) else { return nil }
+    currentIndex = index
+    return index
+  }
+
+  private mutating func start(
+    order: [Module], available: [Int], elevated: [Int], now: Double
+  ) -> RotateCut? {
+    let index = elevated.first ?? available.first
+    currentIndex = index
+    current = index.map { order[$0] }
+    previousIndex = nil
+    lastCutAt = now
+    return nil
+  }
+
+  /// One sampler tick using bands. Kept as a separate overload so pure normal rotation
+  /// remains independently testable.
   public mutating func tick(
-    order: [Module], unavailable: Set<Module>, now: Double, frozen: Bool
+    order: [Module], unavailable: Set<Module>, bands: [Module: RotateBand], now: Double,
+    frozen: Bool
   ) -> RotateCut? {
     // Overview is never a readout; filter defensively so it can never rotate.
     let order = order.filter { $0 != .overview }
-    let cycle = order.filter { !unavailable.contains($0) }
-    guard !cycle.isEmpty, now.isFinite else { return nil }
-    guard let showing = current, order.contains(showing) else {
+    let available = Self.availableIndices(order: order, unavailable: unavailable)
+    guard !available.isEmpty, now.isFinite else { return nil }
+    let elevated = Self.elevatedIndices(order: order, available: available, bands: bands)
+    guard let showingIndex = resolvedCurrentIndex(in: order) else {
       // First display, or the current readout was removed from the menu bar.
-      current = cycle.first
-      lastCutAt = now
-      return nil
+      return start(order: order, available: available, elevated: elevated, now: now)
     }
     guard !frozen else { return nil }
+    let from = order[showingIndex]
+    if !elevated.isEmpty {
+      guard let lastCutAt else {
+        self.lastCutAt = now
+        return nil
+      }
+      // A newly elevated (or unavailable elevated) readout is never left on screen
+      // while normal rotation shows it: preempt immediately on this tick.
+      if !elevated.contains(showingIndex) {
+        let nextIndex = elevated[0]
+        let next = order[nextIndex]
+        self.lastCutAt = now
+        previousIndex = showingIndex
+        currentIndex = nextIndex
+        current = next
+        return RotateCut(from: from, to: next, wraps: nextIndex < showingIndex)
+      }
+      guard now >= lastCutAt + Self.dwell else { return nil }
+      guard elevated.count > 1 else {
+        self.lastCutAt = now
+        return nil
+      }
+      let position = elevated.firstIndex(of: showingIndex)!
+      let nextIndex = elevated[(position + 1) % elevated.count]
+      let next = order[nextIndex]
+      self.lastCutAt = now
+      previousIndex = showingIndex
+      currentIndex = nextIndex
+      current = next
+      return RotateCut(from: from, to: next, wraps: nextIndex < showingIndex)
+    }
     guard let lastCutAt, now >= lastCutAt + Self.dwell else {
       if self.lastCutAt == nil { self.lastCutAt = now }
       return nil
     }
-    guard cycle.count > 1 else {
+    guard available.count > 1 else {
       self.lastCutAt = now
       return nil
     }
-    let position = order.firstIndex(of: showing)!
-    var next: Module?
+    var nextIndex: Int?
     for offset in 1...order.count {
-      let candidate = order[(position + offset) % order.count]
-      if !unavailable.contains(candidate) {
-        next = candidate
+      let candidate = (showingIndex + offset) % order.count
+      if !unavailable.contains(order[candidate]) {
+        nextIndex = candidate
         break
       }
     }
-    guard let next else { return nil }
+    guard let nextIndex else { return nil }
+    let next = order[nextIndex]
     self.lastCutAt = now
     // Wrap detection follows the enabled order: moving to an earlier readout is the
     // last → first crossfade.
-    let wraps = order.firstIndex(of: next)! < position
+    let wraps = nextIndex < showingIndex
+    previousIndex = showingIndex
+    currentIndex = nextIndex
     current = next
-    return RotateCut(from: showing, to: next, wraps: wraps)
+    return RotateCut(from: from, to: next, wraps: wraps)
+  }
+
+  public mutating func tick(
+    order: [Module], unavailable: Set<Module>, now: Double, frozen: Bool
+  ) -> RotateCut? {
+    tick(order: order, unavailable: unavailable, bands: [:], now: now, frozen: frozen)
+  }
+
+  /// Priority list: available enabled elevated modules only, highest severity first and
+  /// menu-bar order for ties.
+  public static func elevatedPriority(
+    order: [Module], cycle: [Module], bands: [Module: RotateBand]
+  ) -> [Module] {
+    var firstIndex: [Module: Int] = [:]
+    for (index, module) in order.enumerated() where firstIndex[module] == nil {
+      firstIndex[module] = index
+    }
+    return cycle.filter { (bands[$0] ?? .none).isElevated }
+      .enumerated()
+      .sorted { left, right in
+        let leftBand = bands[left.element] ?? .none
+        let rightBand = bands[right.element] ?? .none
+        if leftBand != rightBand { return leftBand > rightBand }
+        let leftIndex = firstIndex[left.element] ?? left.offset
+        let rightIndex = firstIndex[right.element] ?? right.offset
+        if leftIndex != rightIndex { return leftIndex < rightIndex }
+        return left.offset < right.offset
+      }
+      .map(\.element)
+  }
+
+  /// Manual browsing (pointer-over scroll): previous/next over every enabled available
+  /// readout in menu-bar order, wrapping around and ignoring anomaly priority so the user
+  /// can inspect any metric (including each configured custom clock entry). Resets the
+  /// dwell timer from `now`; `direction > 0` is next (scroll down), `direction < 0` is
+  /// previous (scroll up).
+  public mutating func manualStep(
+    order: [Module], unavailable: Set<Module>, direction: Int, now: Double
+  ) -> RotateCut? {
+    guard direction != 0, now.isFinite else { return nil }
+    let order = order.filter { $0 != .overview }
+    let available = Self.availableIndices(order: order, unavailable: unavailable)
+    guard !available.isEmpty else { return nil }
+    guard let showingIndex = resolvedCurrentIndex(in: order), available.contains(showingIndex)
+    else {
+      // Establish a display on the first manual step without pretending to cut.
+      let target = direction > 0 ? available.first! : available.last!
+      previousIndex = nil
+      currentIndex = target
+      current = order[target]
+      lastCutAt = now
+      return nil
+    }
+    guard available.count > 1 else {
+      lastCutAt = now
+      return nil
+    }
+    let position = available.firstIndex(of: showingIndex)!
+    let step = direction > 0 ? 1 : -1
+    let nextPosition = (position + step + available.count) % available.count
+    let nextIndex = available[nextPosition]
+    let wraps =
+      (direction > 0 && position == available.count - 1)
+      || (direction < 0 && position == 0)
+    let from = order[showingIndex]
+    let next = order[nextIndex]
+    lastCutAt = now
+    previousIndex = showingIndex
+    currentIndex = nextIndex
+    current = next
+    return RotateCut(from: from, to: next, wraps: wraps)
+  }
+
+  /// Reset rotation and dwell state (leaving/entering Intelligent).
+  public mutating func reset() {
+    current = nil
+    currentIndex = nil
+    previousIndex = nil
+    lastCutAt = nil
+  }
+}
+
+// MARK: - Scroll gesture gate
+
+public enum RotateScrollPhase: Equatable, Sendable {
+  case none, began, changed, ended, cancelled
+}
+
+/// Pure scroll-wheel/trackpad gesture gate: discrete wheels step once per detent, precise
+/// trackpads accumulate a threshold and take at most one step per phased gesture while
+/// ignoring momentum. Positive vertical delta (scroll up) is previous (-1); negative
+/// (scroll down) is next (+1). No state outside this value and no timer.
+public struct RotateScrollGate: Sendable, Equatable {
+  public var threshold: Double = 16
+  public var debounce: Double = 0.35
+  private var accumulated: Double = 0
+  private var consumed = false
+  private var lastStepAt: Double = -.infinity
+
+  public init(threshold: Double = 16, debounce: Double = 0.35) {
+    self.threshold = threshold
+    self.debounce = debounce
+  }
+
+  public mutating func reset() {
+    accumulated = 0
+    consumed = false
+    lastStepAt = -.infinity
+  }
+
+  /// Returns -1 for previous, +1 for next, or nil when the event is ignored.
+  public mutating func step(
+    deltaY: Double, precise: Bool, phase: RotateScrollPhase, momentum: Bool, timestamp: Double
+  ) -> Int? {
+    guard deltaY.isFinite, timestamp.isFinite else { return nil }
+    // Trackpad/mouse momentum never advances several readouts after one gesture.
+    if momentum { return nil }
+    if !precise {
+      accumulated = 0
+      consumed = false
+      guard abs(deltaY) > 0 else { return nil }
+      lastStepAt = timestamp
+      return deltaY > 0 ? -1 : 1
+    }
+    switch phase {
+    case .began:
+      accumulated = 0
+      consumed = false
+    case .ended, .cancelled:
+      accumulated = 0
+      consumed = false
+      return nil
+    case .changed, .none:
+      break
+    }
+    accumulated += deltaY
+    guard abs(accumulated) >= threshold else { return nil }
+    if phase != .none {
+      // One step per phased gesture, however far the user swipes.
+      guard !consumed else { return nil }
+      consumed = true
+    } else {
+      // Precise deltas without phases (some mice): debounce continuous streams.
+      guard timestamp - lastStepAt >= debounce else { return nil }
+    }
+    let direction = accumulated > 0 ? -1 : 1
+    accumulated = 0
+    lastStepAt = timestamp
+    return direction
   }
 }
 
 // MARK: - Slot plan
 
 public enum RotateDotRow: Equatable, Sendable {
-  /// Readouts before the current one, in rotation order (drawn above the icon).
+  /// Readouts before the current one, drawn above it on the vertical rail.
   case top
-  /// Readouts after the current one (drawn below the icon).
+  /// Readouts after the current one, drawn below it on the vertical rail.
   case bottom
 }
 
@@ -319,11 +553,7 @@ public enum RotateMarkColor: Equatable, Sendable {
 
 public struct RotateDot: Equatable, Sendable {
   public var row: RotateDotRow
-  /// Slot in the shared track, 0..<trackSlots.
-  public var slot: Int
-  /// Centre x in slot-local points (0 = the icon column's leading edge).
-  public var x: Double
-  /// Rotation distance from the icon, clamped to 1...4.
+  /// Rotation distance from the current slot, clamped to 1...4.
   public var distance: Int
   /// The visible readout plus, for an edge dot, every hidden readout beyond it.
   public var members: [Module]
@@ -337,18 +567,15 @@ public struct RotateDot: Equatable, Sendable {
   }
 }
 
-/// Approved round-5 geometry, in points of the 24 pt menu bar.
+/// Geometry for the Intelligent layout: a slim vertical position rail with at most four
+/// dots total (shared by the readouts before/after the current one) and the approved
+/// distance-fading values. The face itself uses the full menu-bar height beside the rail.
 public enum RotateSlotMetrics: Sendable {
-  /// Leading column: 0.5 lead + 13 icon + 1.5 gap; never changes between readouts.
-  public static let leadingColumn: Double = 15
+  public static let railCapacity = 4
+  /// Slim leading rail reserve (dot centres plus breathing room before the face).
+  public static let railReserve: Double = 7
+  public static let railCenterX: Double = 3
   public static let trailingPadding: Double = 4
-  public static let iconSize: Double = 13
-  public static let iconCenterX: Double = 7
-  /// Row centres sit 3.1 pt from the bar's edges (y 3.1 and 20.9 in a 24 pt bar); the
-  /// product snaps them to backing pixels (y 3 and 21 at 1×).
-  public static let rowInset: Double = 3.1
-  public static let rowCap = 4
-  public static let slotPitch: Double = 3.6
   /// Diameter by rotation distance 1...4.
   public static let diameters = [2.2, 2.0, 1.8, 1.6]
   /// An elevated waiting dot never drops below 2.0 pt.
@@ -358,46 +585,72 @@ public enum RotateSlotMetrics: Sendable {
   public static let inkAlphaContrast = [0.60, 0.55, 0.50, 0.46]
 }
 
-/// The resting dot rows for one position of the rotation: one plan per state, the exact
-/// port of the approved renderer's `layout()`. Both rows share one track of at most four
-/// slots inside the icon's 13 pt width: the top row fills it from the left (its nearest,
-/// rightmost dot directly above the slot the outgoing icon takes) and the bottom row from
-/// the right (its nearest, leftmost dot directly below that same slot). The first
-/// readout's top row and the last readout's bottom row are empty. Above five readouts
-/// each row is capped at the four nearest and the outermost (edge) dot stands for itself
-/// and every hidden readout beyond it, carrying their worst severity.
+/// The resting rail for one position of the rotation. At most four dots share the vertical
+/// rail: readouts before the current one sit above it, readouts after it below, each side
+/// capped and its outermost dot folding every hidden readout beyond it with their worst
+/// severity. The nearest dots keep distance 1 and the approved diameters/opacities.
 public struct RotateSlotPlan: Equatable, Sendable {
   public var cycle: [Module]
   public var index: Int
-  public var trackSlots: Int
-  public var pitch: Double
   public var dots: [RotateDot]
 
   public var current: Module { cycle[index] }
 
   public static func plan(
     order: [Module], unavailable: Set<Module>, current: Module,
-    bands: [Module: RotateBand], increaseContrast: Bool = false
+    bands: [Module: RotateBand], increaseContrast: Bool = false,
+    currentIndex: Int? = nil
   ) -> Self {
-    // The icon is always in the layout, even in the mid-dwell edge case where the
-    // current readout's own value just went missing.
-    var cycle = order.filter { !unavailable.contains($0) }
-    if !cycle.contains(current) {
-      cycle.insert(current, at: min(order.firstIndex(of: current) ?? 0, cycle.count))
+    let available = order.enumerated().filter {
+      $0.element != .overview && !unavailable.contains($0.element)
     }
-    let index = cycle.firstIndex(of: current) ?? 0
+    var cycle = available.map(\.element)
+    var currentPosition: Int?
+    if current == .overview {
+      // Safe fallback when every enabled readout is hidden/unavailable.
+      cycle = [.overview]
+      currentPosition = 0
+    } else if let currentIndex, order.indices.contains(currentIndex),
+      order[currentIndex] == current,
+      let position = available.firstIndex(where: { $0.offset == currentIndex })
+    {
+      currentPosition = position
+    } else if let position = available.firstIndex(where: { $0.element == current }) {
+      currentPosition = position
+    } else {
+      // The readout on screen during a mid-dwell missing reading stays on the rail.
+      let position = min(order.firstIndex(of: current) ?? 0, cycle.count)
+      cycle.insert(current, at: position)
+      currentPosition = position
+    }
+    let index = currentPosition ?? 0
     let before = Array(cycle[..<index])
     let after = Array(cycle[(index + 1)...])
-    let slots = min(cycle.count - 1, RotateSlotMetrics.rowCap)
-    let pitch =
-      slots > 1
-      ? min(
-        RotateSlotMetrics.slotPitch,
-        (RotateSlotMetrics.iconSize - RotateSlotMetrics.diameters[0]) / Double(slots - 1))
-      : 0
+    let total = min(RotateSlotMetrics.railCapacity, before.count + after.count)
+    guard total > 0 else {
+      return Self(cycle: cycle, index: index, dots: [])
+    }
+    var beforeCap = min(before.count, 2)
+    var afterCap = min(after.count, 2)
+    var remaining = total - beforeCap - afterCap
+    while remaining > 0 {
+      let beforeHidden = before.count - beforeCap
+      let afterHidden = after.count - afterCap
+      if beforeHidden <= 0 && afterHidden <= 0 { break }
+      if beforeHidden >= afterHidden && beforeCap < before.count {
+        beforeCap += 1
+      } else if afterCap < after.count {
+        afterCap += 1
+      } else if beforeCap < before.count {
+        beforeCap += 1
+      } else {
+        break
+      }
+      remaining -= 1
+    }
 
     func style(members: [Module], distance: Int) -> (diameter: Double, color: RotateMarkColor) {
-      let clamped = min(max(distance, 1), RotateSlotMetrics.rowCap) - 1
+      let clamped = min(max(distance, 1), RotateSlotMetrics.railCapacity) - 1
       let worst = members.map { bands[$0] ?? .none }.max() ?? .none
       if worst.isElevated {
         return (
@@ -411,45 +664,47 @@ public struct RotateSlotPlan: Equatable, Sendable {
       return (RotateSlotMetrics.diameters[clamped], .ink(alpha: ramp[clamped]))
     }
 
-    func slotX(_ slot: Int) -> Double {
-      RotateSlotMetrics.iconCenterX
-        + (Double(slot) - Double(slots - 1) / 2) * pitch
-    }
-
     var dots: [RotateDot] = []
-    let visibleTop = min(before.count, slots)
-    for slot in 0..<visibleTop {
-      let boundary = before.count - visibleTop + slot
-      let members =
-        slot == 0 && before.count > visibleTop
-        ? Array(before[...boundary]) : [before[boundary]]
-      let (diameter, color) = style(members: members, distance: visibleTop - slot)
-      dots.append(
-        .init(
-          row: .top, slot: slot, x: slotX(slot), distance: visibleTop - slot,
-          members: members, diameter: diameter, color: color))
+    if beforeCap > 0 {
+      let hiddenCount = before.count - beforeCap
+      let visible = Array(before.suffix(beforeCap))
+      for (offset, module) in visible.enumerated() {
+        let distance = visible.count - offset
+        let members: [Module]
+        if offset == 0 && hiddenCount > 0 {
+          members = Array(before.prefix(hiddenCount)) + [module]
+        } else {
+          members = [module]
+        }
+        let (diameter, color) = style(members: members, distance: distance)
+        dots.append(
+          .init(
+            row: .top, distance: distance, members: members, diameter: diameter, color: color))
+      }
     }
-    let visibleBottom = min(after.count, slots)
-    for position in 0..<visibleBottom {
-      let slot = slots - visibleBottom + position
-      let members =
-        position == visibleBottom - 1 && after.count > visibleBottom
-        ? Array(after[position...]) : [after[position]]
-      let (diameter, color) = style(members: members, distance: position + 1)
-      dots.append(
-        .init(
-          row: .bottom, slot: slot, x: slotX(slot), distance: position + 1,
-          members: members, diameter: diameter, color: color))
+    if afterCap > 0 {
+      let hiddenCount = after.count - afterCap
+      let visible = Array(after.prefix(afterCap))
+      for (offset, module) in visible.enumerated() {
+        let distance = offset + 1
+        let members: [Module]
+        if offset == visible.count - 1 && hiddenCount > 0 {
+          members = [module] + Array(after.dropFirst(afterCap))
+        } else {
+          members = [module]
+        }
+        let (diameter, color) = style(members: members, distance: distance)
+        dots.append(
+          .init(
+            row: .bottom, distance: distance, members: members, diameter: diameter, color: color))
+      }
     }
-    return Self(cycle: cycle, index: index, trackSlots: slots, pitch: pitch, dots: dots)
+    return Self(cycle: cycle, index: index, dots: dots)
   }
 
-  /// The outermost dot of a fully capped row, or nil. The edge is owned by its slot, not
-  /// by a readout: on a cut it stays in place and only recolours, while readouts peel out
-  /// of it or merge into it.
+  /// The outermost dot of a folded side, or nil.
   public func edgeDot(in row: RotateDotRow) -> RotateDot? {
-    guard dots.filter({ $0.row == row }).count == RotateSlotMetrics.rowCap else { return nil }
-    return row == .top ? dots.first { $0.row == .top } : dots.last { $0.row == .bottom }
+    dots.first { $0.row == row && $0.isEdge }
   }
 
   /// The dot a readout owns in this plan (its own dot, or the shared edge slot when the

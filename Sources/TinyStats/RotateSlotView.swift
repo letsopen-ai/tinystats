@@ -2,26 +2,29 @@ import AppKit
 import QuartzCore
 import TinyStatsCore
 
-/// Band colours for the Rotate slot, resolved in the status item's appearance. Status-item
-/// graphics stay monochrome except these approved semantic-state colours: the on-screen
-/// icon and value take the full mid-high/high tones and waiting dots take the muted
-/// tan/rose, with Increase Contrast variants. Every value is a named constant in
-/// `SystemStyle` (`rotateOn…`, `rotateWaiting…`), taken from the approved designs.
+/// Band colours for the Intelligent slot, resolved in the status item's appearance.
+/// Status-item graphics stay monochrome except these approved semantic-state colours:
+/// data marks and numeric values take the full mid-high/high tones and waiting dots take
+/// the muted tan/rose, with Increase Contrast variants. Every value is a named constant
+/// in `SystemStyle` (`rotateOn…`, `rotateWaiting…`).
 @MainActor struct RotateSlotPalette {
   let dark: Bool
   let increaseContrast: Bool
   let ink: NSColor
 
-  static func resolve(appearance: NSAppearance, palette: MenuBarPalette) -> Self {
+  static func resolve(
+    appearance: NSAppearance, palette: MenuBarPalette, increaseContrast: Bool? = nil
+  ) -> Self {
     let dark = SystemStyle.isDark(appearance)
     return Self(
       dark: dark,
-      increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+      increaseContrast: increaseContrast
+        ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
       ink: palette.text)
   }
 
-  /// The on-screen icon and the value number: ink at low/mid/unbanded, full orange at
-  /// mid-high, full red at high.
+  /// Data marks and numeric values: ink at low/mid/unbanded, full orange at mid-high,
+  /// full red at high.
   func onColor(_ band: RotateBand) -> NSColor {
     switch band {
     case .midHigh: SystemStyle.rotateOnMidHigh.color(dark: dark, increaseContrast: increaseContrast)
@@ -51,15 +54,15 @@ import TinyStatsCore
   }
 }
 
-/// The Rotate layout's single slot: the active module's 13 pt glyph centred on the bar
-/// between two rows of small dots (readouts before it above, readouts after it below),
-/// beside the current stacked label + value. The slot width never changes between
-/// readouts. Rotation advances only on the sampler ticks the owner reports through
-/// `tick`; a cut plays as a bounded Core Animation started from that tick (a precomputed
-/// frame sequence on a cover layer, no timer or display link), and every cut is an
-/// instant redraw under Reduce Motion.
+/// The Intelligent layout's single slot: a slim vertical position rail at the leading
+/// edge and one full-height, purpose-built face for the current metric. The slot width
+/// is reserved from every enabled readout's templates and never changes between readouts;
+/// rotation advances only on the sampler ticks supplied through `tick`. A cut plays as a
+/// bounded Core Animation over precomputed frames (no timer or display link) and falls
+/// back to an instant redraw under Reduce Motion.
 @MainActor final class RotateSlotView: MenuBarReadoutView {
   private var advancer = RotateAdvancer()
+  private var scrollGate = RotateScrollGate()
   /// Bands per module, evaluated by the owner on each sampler tick.
   var bands: [Module: RotateBand] = [:] {
     didSet { if bands != oldValue { needsDisplay = true } }
@@ -72,7 +75,15 @@ import TinyStatsCore
       if popoverOpen != oldValue { needsDisplay = true }
     }
   }
-  private var hovered = false
+  var hovered = false
+  /// Test-only switch to advance rotation/scroll state without precomputing cut frames;
+  /// production always animates cuts (unless Reduce Motion is enabled).
+  var animatesCuts = true
+  /// Test-only override so Increase Contrast rendering can be snapshot without changing
+  /// the host's system accessibility settings; production always reads the OS setting.
+  var increaseContrastOverride: Bool? {
+    didSet { if increaseContrastOverride != oldValue { needsDisplay = true } }
+  }
   private var hoverTracking: NSTrackingArea?
   private var cutView: RotateCutFrameView?
 
@@ -84,8 +95,51 @@ import TinyStatsCore
     Set(readouts.filter { !$0.hasReading }.compactMap(\.module))
   }
 
+  /// Index of the readout currently shown on screen. Duplicate modules (multiple
+  /// configured custom clock entries) stay distinct through `currentIndex`.
+  private var currentReadoutIndex: Int? {
+    if let index = advancer.currentIndex, readouts.indices.contains(index),
+      order.indices.contains(index), let current = advancer.current, order[index] == current
+    {
+      return index
+    }
+    if let showing = advancer.current,
+      let index = readouts.firstIndex(where: { $0.module == showing })
+    {
+      return index
+    }
+    if let available = readouts.firstIndex(where: { $0.hasReading }) { return available }
+    return readouts.indices.first
+  }
+
+  /// Module currently shown on screen (including a mid-dwell missing reading); falls
+  /// back to the first available enabled readout, then the first enabled module.
   private var currentModule: Module? {
-    advancer.current ?? readouts.first(where: { $0.hasReading })?.module ?? order.first
+    currentItem?.module ?? order.first
+  }
+
+  /// The module a click, keyboard or VoiceOver activation targets. A hidden current
+  /// module falls back to the first available enabled readout (or the first enabled
+  /// module) and an unavailable current module falls back the same safe way.
+  var routedModule: Module {
+    if let index = currentReadoutIndex, readouts.indices.contains(index),
+      readouts[index].hasReading, let module = readouts[index].module
+    {
+      return module
+    }
+    if let module = readouts.first(where: { $0.hasReading })?.module {
+      return module
+    }
+    return currentItem?.module ?? order.first ?? .overview
+  }
+
+  private var currentItem: MenuBarReadout? {
+    guard let index = currentReadoutIndex, readouts.indices.contains(index) else { return nil }
+    return readouts[index]
+  }
+
+  private var availableReadoutIndices: [Int] {
+    readouts.indices.filter { readouts[$0].hasReading }
   }
 
   /// One sampler tick. `clockOnly` deliveries refresh the Time text without advancing.
@@ -95,16 +149,54 @@ import TinyStatsCore
       return
     }
     let cut = advancer.tick(
-      order: order, unavailable: unavailable, now: now, frozen: hovered || popoverOpen)
+      order: order, unavailable: unavailable, bands: bands, now: now,
+      frozen: hovered || popoverOpen)
     guard let cut else {
       needsDisplay = true
       return
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if !animatesCuts || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       needsDisplay = true
     } else {
-      playCut(cut)
+      playCut(cut, fromIndex: advancer.previousIndex, toIndex: advancer.currentIndex)
     }
+  }
+
+  /// Pointer-over scroll switches manually through every enabled available readout,
+  /// including while anomalies exist (no anomaly preemption while hovered/frozen).
+  /// Resets the dwell timer and returns whether the scroll changed the readout.
+  @discardableResult func handleScroll(
+    deltaY: Double, precise: Bool, phase: RotateScrollPhase, momentum: Bool,
+    timestamp: Double, now: Double
+  ) -> Bool {
+    guard !popoverOpen else { return false }
+    guard
+      let direction = scrollGate.step(
+        deltaY: deltaY, precise: precise, phase: phase, momentum: momentum, timestamp: timestamp)
+    else { return false }
+    let beforeModule = advancer.current
+    let beforeIndex = advancer.currentIndex
+    if let cut = advancer.manualStep(
+      order: order, unavailable: unavailable, direction: direction, now: now)
+    {
+      if !animatesCuts || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        needsDisplay = true
+      } else {
+        playCut(cut, fromIndex: advancer.previousIndex, toIndex: advancer.currentIndex)
+      }
+      return true
+    }
+    needsDisplay = true
+    return advancer.current != beforeModule || advancer.currentIndex != beforeIndex
+  }
+
+  /// Resets rotation, scroll accumulation and any running cut when entering or leaving
+  /// Intelligent.
+  func resetRotation() {
+    advancer.reset()
+    scrollGate.reset()
+    interruptCut()
+    needsDisplay = true
   }
 
   // MARK: - Hover pause
@@ -123,115 +215,184 @@ import TinyStatsCore
 
   // MARK: - Geometry
 
+  /// Full-height face column sized from reserved per-module templates, not current
+  /// values, so the item width stays fixed across readouts and changing readings. A
+  /// custom clock's own content can still widen the reserved column.
+  static let minimumFaceWidth: CGFloat = 44
+
+  private var faceColumnWidth: CGFloat {
+    max(Self.minimumFaceWidth, ceil(readouts.map(reservedFaceWidth).max() ?? 0))
+  }
+
   override var preferredWidth: CGFloat {
     var total = 2 * sidePadding
     if paused { total += 12 }
-    return total + CGFloat(RotateSlotMetrics.leadingColumn) + textColumnWidth
+    return total + CGFloat(RotateSlotMetrics.railReserve) + faceColumnWidth
       + CGFloat(RotateSlotMetrics.trailingPadding)
   }
 
-  /// The design's text column (about 50 pt for the stacked style) is the minimum.
-  static let minimumTextColumn: CGFloat = 50
+  private var leadingX: CGFloat { sidePadding + (paused ? 12 : 0) }
 
-  /// The text column is sized from reserved per-module templates ("100%", the widest
-  /// weather label, the network stack, …), not from the values on screen, so the item
-  /// width stays fixed as the slot rotates and as readings change. The current content
-  /// only widens it when it exceeds its template (a custom clock format).
-  private var textColumnWidth: CGFloat {
-    max(Self.minimumTextColumn, ceil(readouts.map(reservedWidth).max() ?? 0))
+  private var increaseContrast: Bool {
+    increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
   }
 
-  private func reservedWidth(_ item: MenuBarReadout) -> CGFloat {
-    var width = columnWidth(item)
-    guard let module = item.module else { return width }
-    let value = stackedFont(item)
-    func reserve(_ template: String, font: NSFont) {
-      width = max(width, ceil(size(template, font: font).width))
-    }
-    switch module {
-    case .cpu, .gpu, .memory, .disks, .battery:
-      reserve("100%", font: value)
-    case .sensors:
-      reserve("100°C", font: value)
-      reserve("9999 RPM", font: value)
-    case .weather:
-      reserve("100°F", font: value)
-      for label in Self.weatherLabelTemplates {
-        reserve(label, font: typography.small)
-      }
-    case .clock:
-      reserve("00:00 AM", font: value)
-    case .network, .overview:
-      break
-    }
-    return width
+  private func faceRect(in bounds: NSRect) -> NSRect {
+    .init(
+      x: leadingX + CGFloat(RotateSlotMetrics.railReserve), y: bounds.minY,
+      width: faceColumnWidth, height: bounds.height)
   }
 
-  /// Every label the Weather readout can show: its status labels plus the label for each
-  /// `WeatherPoint.condition` (`MenuBarReadout.make` maps a few of those to adjectives).
+  private var faceValueFont: NSFont { typography.fonts[.standard]! }
+  private var faceNetworkFont: NSFont { typography.networkFonts[.standard]! }
+  private var faceSmallFont: NSFont { typography.small }
+  private var faceVerticalFont: NSFont { typography.verticalLabelFont }
+  private var faceClockFont: NSFont { typography.fonts[.standard]! }
+  private var faceBatteryFont: NSFont { typography.batteryCaptionFont }
+
+  private var valueTemplateWidth: CGFloat {
+    ceil(size("100%", font: faceValueFont).width)
+  }
+
+  private var sensorValueTemplateWidth: CGFloat {
+    max(
+      ceil(size("100°C", font: faceValueFont).width),
+      ceil(size("9999 RPM", font: faceValueFont).width))
+  }
+
+  private var networkFieldWidth: CGFloat {
+    ceil(typography.networkStackWidths[.standard]!)
+  }
+
+  private var weatherLabelWidth: CGFloat {
+    Self.weatherLabelTemplates.map { ceil(size($0, font: faceSmallFont).width) }.max() ?? 0
+  }
+
+  private var weatherValueTemplateWidth: CGFloat {
+    max(
+      ceil(size("100°F", font: faceValueFont).width),
+      ceil(size("-12°F", font: faceValueFont).width))
+  }
+
+  /// Every label the Weather readout can show: status labels plus each
+  /// `WeatherPoint.condition` (mapped by `MenuBarReadout.make` to a few adjectives).
   static let weatherLabelTemplates = [
     "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
     "Mostly clear", "Partly cloudy", "Cloudy", "Foggy", "Thunderstorms", "Sleet", "Snowy",
     "Rainy",
   ]
 
-  private func columnWidth(_ item: MenuBarReadout) -> CGFloat {
-    if let clock = item.clock {
-      let font = stackedFont(item)
+  private func reservedFaceWidth(_ item: MenuBarReadout) -> CGFloat {
+    guard let module = item.module else { return Self.minimumFaceWidth }
+    let value = valueTemplateWidth
+    switch module {
+    case .cpu, .gpu:
+      let letters = ceil(size("U", font: faceVerticalFont).width) + 1
+      // letters + gap2 + capsule9 + gap3 + value + gap3 + sparkline16
+      return letters + 2 + 9 + 3 + value + 3 + 16
+    case .memory:
+      return 18 + 3 + value
+    case .disks:
+      return max(40, ceil(size("SSD", font: faceSmallFont).width) + 4 + value)
+    case .battery:
+      return 28 + 2 + 4 + 9
+    case .network:
+      return 16 + 3 + networkFieldWidth
+    case .sensors:
+      let label = ceil(size("SENSOR", font: faceSmallFont).width)
+      return 10 + 3 + max(label, sensorValueTemplateWidth)
+    case .weather:
+      return 16 + 3 + max(weatherLabelWidth, weatherValueTemplateWidth)
+    case .clock:
+      if let clock = item.clock {
+        let content = max(
+          clockWidth(clock.first, font: faceClockFont, stacked: true),
+          clock.second.map { clockWidth($0, font: faceClockFont, stacked: true) } ?? 0)
+        return max(content, ceil(size("00:00", font: faceClockFont).width))
+      }
       return max(
-        29,
-        ceil(
-          max(
-            clockWidth(clock.first, font: font, stacked: true),
-            clock.second.map { clockWidth($0, font: font, stacked: true) } ?? 0)))
+        ceil(size("00:00", font: faceClockFont).width),
+        ceil(size("WED", font: faceSmallFont).width))
+    case .overview:
+      return Self.minimumFaceWidth
     }
-    return stackWidth(item)
   }
 
   override var segments: [MenuBarClickRouter.Segment] {
-    // One hit zone covers the whole slot: a click opens the overall summary.
+    // One hit zone covers the whole slot: a click opens the displayed readout's details.
     [
       MenuBarClickRouter.Segment(
-        module: .overview,
-        frame: .init(x: 0, y: 0, width: bounds.width, height: bounds.height))
+        module: routedModule, frame: .init(x: 0, y: 0, width: bounds.width, height: bounds.height))
     ]
   }
 
-  override func module(at x: CGFloat) -> Module? { .overview }
+  override func module(at x: CGFloat) -> Module? { routedModule }
 
   // MARK: - Accessibility
 
-  /// The item's accessibility label: the readout on screen with its value and rotation
-  /// position, plus every elevated readout's band word, high first.
+  /// The item's accessibility label: the readout on screen with its label/value and
+  /// rotation position, plus every elevated readout's band word, high first.
   func spokenSummary() -> String {
-    let unavailable = self.unavailable
-    let cycle = order.filter { !unavailable.contains($0) }
-    guard let current = currentModule else { return "System overview" }
-    guard let item = readouts.first(where: { $0.module == current }) else {
-      return current.title
+    guard let index = currentReadoutIndex, readouts.indices.contains(index) else {
+      return "System overview"
     }
-    let position = (cycle.firstIndex(of: current) ?? 0) + 1
-    var summary =
-      "\(current.title) \(Self.spokenValue(item.value)), \(position) of \(max(1, cycle.count))"
-    let elevated = cycle.filter { (bands[$0] ?? .none).isElevated }
-      .sorted {
-        let left = bands[$0] ?? .none
-        let right = bands[$1] ?? .none
-        if left != right { return left > right }
-        return order.firstIndex(of: $0)! < order.firstIndex(of: $1)!
-      }
+    let item = readouts[index]
+    guard let module = item.module, module != .overview else { return "System overview" }
+    let available = availableReadoutIndices
+    let position = (available.firstIndex(of: index) ?? 0) + 1
+    let value = Self.spokenValue(displayedValue(item))
+    let title = Self.spokenTitle(for: item, allReadouts: readouts)
+    var summary = "\(title) \(value), \(position) of \(max(1, available.count))"
+    let elevated = available.filter {
+      (bands[readouts[$0].module ?? .overview] ?? .none).isElevated
+    }.sorted {
+      let left = bands[readouts[$0].module ?? .overview] ?? .none
+      let right = bands[readouts[$1].module ?? .overview] ?? .none
+      if left != right { return left > right }
+      return $0 < $1
+    }
     if !elevated.isEmpty {
-      let attention = elevated.map { module -> String in
+      let attention = elevated.map { index -> String in
+        let item = readouts[index]
+        let module = item.module ?? .overview
         let band = bands[module] ?? .none
-        let value = readouts.first { $0.module == module }?.value
         let words = Self.bandWords(module, band)
-        return
-          value.map { "\(module.title) \(words), \(Self.spokenValue($0))" }
-          ?? "\(module.title) \(words)"
+        return "\(module.title) \(words), \(Self.spokenValue(displayedValue(item)))"
       }.joined(separator: "; ")
       summary += ". Attention: \(attention)."
     }
     return summary
+  }
+
+  /// Multi-entry custom clocks share Module.clock; name each entry in the spoken
+  /// summary so VoiceOver callers can distinguish every rotation turn.
+  private static func spokenTitle(for item: MenuBarReadout, allReadouts: [MenuBarReadout])
+    -> String
+  {
+    let module = item.module ?? .overview
+    if module == .clock, allReadouts.filter({ $0.module == .clock }).count > 1,
+      !item.label.isEmpty
+    {
+      return "Time \(item.label)"
+    }
+    return module.title
+  }
+
+  /// The value the Intelligent face shows (Battery ignores saved formats and speaks the
+  /// percentage printed inside the enlarged icon).
+  private func displayedValue(_ item: MenuBarReadout) -> String {
+    switch item.module {
+    case .battery:
+      if item.batteryAbsent { return item.value }
+      if let progress = item.progress, progress.isFinite, (0...100).contains(progress) {
+        return Display.percent(progress)
+      }
+      return "—"
+    case .network:
+      return [item.value, item.secondary].compactMap { $0 }.joined(separator: " ")
+    default:
+      return item.value
+    }
   }
 
   private static func spokenValue(_ value: String) -> String {
@@ -259,107 +420,62 @@ import TinyStatsCore
     }
   }
 
-  private var leadingX: CGFloat { sidePadding + (paused ? 12 : 0) }
-  private var iconCenter: NSPoint {
-    .init(x: leadingX + CGFloat(RotateSlotMetrics.iconCenterX), y: bounds.midY)
+  // MARK: - Drawing helpers
+
+  private func snapPoint(_ point: NSPoint) -> NSPoint {
+    guard let context = NSGraphicsContext.current?.cgContext else { return point }
+    let device = context.convertToDeviceSpace(CGPoint(x: point.x, y: point.y))
+    return context.convertToUserSpace(CGPoint(x: device.x.rounded(), y: device.y.rounded()))
   }
 
-  /// Row centres sit 3.1 pt from the bar's edges, snapped to backing pixels (y 3 and 21
-  /// at 1×).
-  private func rowY(_ row: RotateDotRow, in bounds: NSRect) -> CGFloat {
-    let y =
-      row == .top
-      ? bounds.height - CGFloat(RotateSlotMetrics.rowInset)
-      : CGFloat(
-        RotateSlotMetrics.rowInset)
-    guard let context = NSGraphicsContext.current?.cgContext else { return y.rounded() }
-    let device = context.convertToDeviceSpace(CGPoint(x: 0, y: y))
-    return context.convertToUserSpace(CGPoint(x: 0, y: device.y.rounded())).y
+  private func snapRect(_ rect: NSRect) -> NSRect {
+    guard let context = NSGraphicsContext.current?.cgContext else { return rect }
+    var a = context.convertToDeviceSpace(CGPoint(x: rect.minX, y: rect.minY))
+    var b = context.convertToDeviceSpace(CGPoint(x: rect.maxX, y: rect.maxY))
+    a.x = a.x.rounded()
+    a.y = a.y.rounded()
+    b.x = b.x.rounded()
+    b.y = b.y.rounded()
+    let low = context.convertToUserSpace(a)
+    let high = context.convertToUserSpace(b)
+    return NSRect(
+      x: low.x, y: low.y, width: max(0, high.x - low.x), height: max(0, high.y - low.y))
   }
 
-  // MARK: - Resting drawing
+  private enum FaceAlignment { case left, right, center }
 
-  override func draw(_ dirtyRect: NSRect) {
-    // The cut animation's cover layer draws every mark; the view beneath stays empty so
-    // the two never double up.
-    guard cutView == nil else { return }
-    let palette = MenuBarPalette.resolve(effectiveAppearance)
-    let ink = RotateSlotPalette.resolve(appearance: effectiveAppearance, palette: palette)
-    if paused {
-      drawLine(
-        "Ⅱ", in: .init(x: sidePadding, y: 0, width: 12, height: bounds.height),
-        font: typography.fonts[.standard]!, color: palette.text, alpha: 1,
-        shadow: palette.textShadow)
-    }
-    let x = leadingX
-    guard bounds.width > x + CGFloat(RotateSlotMetrics.leadingColumn),
-      bounds.height > 0,
-      let current = currentModule
-    else { return }
-    let plan = currentPlan(for: current)
-    drawRest(plan, in: bounds, leadingX: x, ink: ink)
-    drawText(
-      for: current, in: textRect(bounds), ink: ink, palette: palette, alpha: 1)
-  }
-
-  private func textRect(_ bounds: NSRect) -> NSRect {
-    .init(
-      x: leadingX + CGFloat(RotateSlotMetrics.leadingColumn), y: 0,
-      width: textColumnWidth, height: bounds.height)
-  }
-
-  private func currentPlan(for current: Module) -> RotateSlotPlan {
-    RotateSlotPlan.plan(
-      order: order, unavailable: unavailable, current: current, bands: bands,
-      increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
-  }
-
-  private struct Mark {
-    var kind: Kind
-    var x: Double, y: Double
-    var diameter: Double
-    var fill: NSColor
-    var alpha: Double
-    enum Kind { case icon, dot, hidden }
-  }
-
-  /// Every readout's mark in one resting plan: the icon, each dot's visible member and
-  /// the hidden members folded into an edge dot (at the edge, with zero opacity, so a cut
-  /// can peel them out of it).
-  private func marks(
-    _ plan: RotateSlotPlan, in bounds: NSRect, leadingX: CGFloat, ink: RotateSlotPalette
-  ) -> [Module: Mark] {
-    var result: [Module: Mark] = [:]
-    for dot in plan.dots {
-      let (fill, alpha) = ink.dotFill(dot.color)
-      let visible = dot.row == .top ? dot.members.last! : dot.members.first!
-      let y = Double(rowY(dot.row, in: bounds))
-      for member in dot.members {
-        result[member] = Mark(
-          kind: member == visible ? .dot : .hidden, x: leadingX + dot.x, y: y,
-          diameter: dot.diameter, fill: fill, alpha: member == visible ? alpha : 0)
-      }
-    }
-    result[plan.current] = Mark(
-      kind: .icon, x: Double(iconCenter.x), y: Double(bounds.midY),
-      diameter: RotateSlotMetrics.iconSize, fill: ink.ink, alpha: 1)
-    return result
-  }
-
-  private func drawRest(
-    _ plan: RotateSlotPlan, in bounds: NSRect, leadingX: CGFloat, ink: RotateSlotPalette,
-    alpha: Double = 1
+  private func drawFaceText(
+    _ string: String, in rect: NSRect, font: NSFont, color: NSColor, palette: MenuBarPalette,
+    alignment: FaceAlignment = .left
   ) {
-    for dot in plan.dots {
-      let (fill, dotAlpha) = ink.dotFill(dot.color)
-      drawDisc(
-        .init(x: leadingX + dot.x, y: rowY(dot.row, in: bounds)), diameter: dot.diameter,
-        fill: fill, alpha: dotAlpha * alpha)
-    }
-    let band = bands[plan.current] ?? RotateBand.none
-    drawModuleGlyph(
-      plan.current, band: band, center: iconCenter, size: RotateSlotMetrics.iconSize,
-      ink: ink, alpha: alpha)
+    guard !string.isEmpty, rect.width > 0, rect.height > 0 else { return }
+    let extent = size(string, font: font)
+    let x: CGFloat =
+      switch alignment {
+      case .left: rect.minX
+      case .right: ceil(rect.maxX - extent.width)
+      case .center: floor(rect.midX - extent.width / 2)
+      }
+    let y = floor(rect.midY - extent.height / 2)
+    var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+    if let shadow = palette.textShadow { attributes[.shadow] = shadow }
+    (string as NSString).draw(at: .init(x: x, y: y), withAttributes: attributes)
+  }
+
+  private func fillRounded(_ rect: NSRect, radius: CGFloat, color: NSColor) {
+    guard rect.width > 0, rect.height > 0 else { return }
+    color.setFill()
+    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+  }
+
+  private func strokeRounded(
+    _ rect: NSRect, radius: CGFloat, color: NSColor, lineWidth: CGFloat
+  ) {
+    guard rect.width > 0, rect.height > 0 else { return }
+    color.setStroke()
+    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    path.lineWidth = lineWidth
+    path.stroke()
   }
 
   private func drawDisc(_ center: NSPoint, diameter: Double, fill: NSColor, alpha: Double) {
@@ -372,90 +488,572 @@ import TinyStatsCore
     ).fill()
   }
 
-  /// The Power glyph's low face: on battery at 20% or below the slot never shows a fuller
-  /// battery than the number (round-6 Q12, as designed in the round-5 mockups). The
-  /// readout carries the decision from the battery reading's power source
-  /// (`RotateBandEngine.powerUsesLowFace`), so AC at a low level keeps the normal face.
-  func powerLowFace(for module: Module) -> Bool {
-    guard module == .battery else { return false }
-    // An elevated Power band can only come from an on-battery reading, so a failed read
-    // that keeps the band raised keeps the low face too.
-    return readouts.first { $0.module == module }?.powerLowFace == true
-      || bands[.battery]?.isElevated == true
+  private func drawPauseMarker(palette: MenuBarPalette) {
+    guard paused else { return }
+    let rect = NSRect(x: sidePadding, y: 0, width: 12, height: bounds.height)
+    drawFaceText(
+      "Ⅱ", in: rect, font: typography.fonts[.standard]!, color: palette.text, palette: palette)
   }
 
-  private func drawModuleGlyph(
-    _ module: Module, band: RotateBand, center: NSPoint, size: Double,
-    ink: RotateSlotPalette, alpha: Double
+  // MARK: - Rail
+
+  private func railY(for dot: RotateDot, in bounds: NSRect, maxDistance: Int) -> CGFloat {
+    let usableHalf = max(3, bounds.height / 2 - 2.5)
+    let pitch = min(3.6, Double(usableHalf) / Double(max(1, maxDistance)))
+    let offset = CGFloat(pitch * Double(dot.distance))
+    return dot.row == .top ? bounds.midY + offset : bounds.midY - offset
+  }
+
+  private func drawRail(
+    _ plan: RotateSlotPlan, in bounds: NSRect, leadingX: CGFloat, ink: RotateSlotPalette,
+    alpha: Double = 1
   ) {
-    guard
-      let glyph = RotateGlyphs.glyph(for: module, powerLowFace: powerLowFace(for: module))
-    else { return }
-    RotateGlyphs.draw(
-      glyph, center: center, size: size,
-      color: ink.onColor(band).withAlphaComponent(CGFloat(alpha)))
+    guard !plan.dots.isEmpty else { return }
+    let x = leadingX + CGFloat(RotateSlotMetrics.railCenterX)
+    for row in [RotateDotRow.top, .bottom] {
+      let dots = plan.dots.filter { $0.row == row }
+      guard let maxDistance = dots.map(\.distance).max() else { continue }
+      for dot in dots {
+        let center = snapPoint(
+          .init(x: x, y: railY(for: dot, in: bounds, maxDistance: maxDistance)))
+        let (fill, dotAlpha) = ink.dotFill(dot.color)
+        drawDisc(center, diameter: dot.diameter, fill: fill, alpha: dotAlpha * alpha)
+      }
+    }
   }
 
-  // MARK: - Stacked label + value
+  // MARK: - Resting drawing
 
-  private func drawText(
-    for module: Module, in rect: NSRect, ink: RotateSlotPalette, palette: MenuBarPalette,
+  override func draw(_ dirtyRect: NSRect) {
+    // The cut animation's cover layer draws every mark; the view beneath stays empty so
+    // the two never double up.
+    guard cutView == nil else { return }
+    let palette = MenuBarPalette.resolve(effectiveAppearance)
+    let ink = RotateSlotPalette.resolve(
+      appearance: effectiveAppearance, palette: palette, increaseContrast: increaseContrast)
+    if paused { drawPauseMarker(palette: palette) }
+    guard bounds.width > leadingX + CGFloat(RotateSlotMetrics.railReserve),
+      bounds.height > 0,
+      let index = currentReadoutIndex, readouts.indices.contains(index),
+      let current = readouts[index].module
+    else { return }
+    let item = readouts[index]
+    let plan = currentPlan(for: current, at: index)
+    drawRail(plan, in: bounds, leadingX: leadingX, ink: ink)
+    drawFace(
+      item, in: faceRect(in: bounds), ink: ink, palette: palette, alpha: 1)
+  }
+
+  private func currentPlan(for current: Module, at index: Int? = nil) -> RotateSlotPlan {
+    RotateSlotPlan.plan(
+      order: order, unavailable: unavailable, current: current, bands: bands,
+      increaseContrast: increaseContrast, currentIndex: index)
+  }
+
+  /// Draws one full-height face within `rect` (the reserved face column). `alpha` fades
+  /// the whole face during a cut frame via the graphics context.
+  private func drawFace(
+    _ item: MenuBarReadout, in rect: NSRect, ink: RotateSlotPalette, palette: MenuBarPalette,
     alpha: Double
   ) {
-    guard let item = readouts.first(where: { $0.module == module }) else { return }
+    guard alpha > 0.003, rect.width > 0, rect.height > 0, let module = item.module else { return }
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    context.saveGState()
+    context.setAlpha(CGFloat(min(1, max(0, alpha))))
+    defer { context.restoreGState() }
     let band = bands[module] ?? RotateBand.none
     let valueColor = ink.onColor(band)
-    let height = min(24, rect.height)
-    let bottom = floor(rect.midY - height / 2)
-    let split = item.secondary == nil ? height * 0.55 : height / 2
-    if let clock = item.clock {
-      drawClock(
-        palette: palette,
-        clock.first,
-        in: .init(x: rect.minX, y: bottom + split, width: rect.width, height: height - split),
-        font: stackedFont(item), color: palette.text, stacked: true)
-      if let second = clock.second {
-        drawClock(
-          palette: palette,
-          second, in: .init(x: rect.minX, y: bottom, width: rect.width, height: split),
-          font: stackedFont(item), color: palette.text, stacked: true)
+    switch module {
+    case .cpu:
+      drawComputeFace(
+        item, letters: "CPU", in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .gpu:
+      drawComputeFace(
+        item, letters: "GPU", in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .memory:
+      drawMemoryFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .disks:
+      drawDiskFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .battery:
+      drawBatteryFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .network:
+      drawNetworkFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .sensors:
+      drawSensorFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .clock:
+      drawClockFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .weather:
+      drawWeatherFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    case .overview:
+      drawOverviewFace(item, in: rect, valueColor: valueColor, ink: ink, palette: palette)
+    }
+  }
+
+  // MARK: - Faces
+
+  private func drawComputeFace(
+    _ item: MenuBarReadout, letters: String, in rect: NSRect, valueColor: NSColor,
+    ink: RotateSlotPalette, palette: MenuBarPalette
+  ) {
+    let letterWidth = ceil(size("U", font: faceVerticalFont).width) + 1
+    let letters = Array(letters)
+    for (index, letter) in letters.enumerated() {
+      let slot = rect.height / CGFloat(letters.count)
+      let top = rect.maxY - CGFloat(index) * slot
+      let box = NSRect(x: rect.minX, y: top - slot, width: letterWidth, height: slot)
+      drawFaceText(
+        String(letter), in: box, font: faceVerticalFont, color: ink.ink, palette: palette,
+        alignment: .center)
+    }
+    let gaugeX = rect.minX + letterWidth + 2
+    let gaugeRect = snapRect(
+      .init(
+        x: gaugeX, y: rect.minY + 2, width: 9, height: max(4, rect.height - 4)))
+    drawCapsuleGauge(item.progress, in: gaugeRect, fill: valueColor, ink: ink.ink, palette: palette)
+    let valueX = gaugeRect.maxX + 3
+    let valueRect = NSRect(
+      x: valueX, y: rect.minY, width: valueTemplateWidth, height: rect.height)
+    drawFaceText(
+      item.value, in: valueRect, font: faceValueFont, color: valueColor, palette: palette,
+      alignment: .right)
+    let sparkX = valueRect.maxX + 3
+    let sparkRect = NSRect(
+      x: sparkX, y: rect.minY + 4, width: max(6, rect.maxX - sparkX),
+      height: max(4, rect.height - 8))
+    drawSparkline(
+      item.values, in: sparkRect,
+      domain: GraphDomain(values: item.values, fixedUpper: item.historyMaximum),
+      color: valueColor, ink: ink.ink, palette: palette, dashed: false,
+      showUnavailable: true)
+  }
+
+  private func drawCapsuleGauge(
+    _ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor, palette: MenuBarPalette
+  ) {
+    let radius = rect.width / 2
+    let track = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    ink.withAlphaComponent(0.16).setFill()
+    track.fill()
+    if let progress, progress.isFinite {
+      let fraction = CGFloat(min(1, max(0, progress / 100)))
+      if fraction > 0 {
+        NSGraphicsContext.saveGraphicsState()
+        track.addClip()
+        fill.setFill()
+        NSRect(
+          x: rect.minX, y: rect.minY, width: rect.width, height: rect.height * fraction
+        ).fill()
+        NSGraphicsContext.restoreGraphicsState()
+      }
+    }
+    palette.gaugeOutline.setStroke()
+    let outline = NSBezierPath(
+      roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5),
+      yRadius: max(0, radius - 0.5))
+    outline.lineWidth = typography.outlineStroke
+    outline.stroke()
+  }
+
+  private func drawSparkline(
+    _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor, ink: NSColor,
+    palette: MenuBarPalette, dashed: Bool, showUnavailable: Bool = false
+  ) {
+    guard rect.width > 0, rect.height > 0 else { return }
+    guard values.contains(where: { $0?.isFinite == true }) else {
+      if showUnavailable {
+        drawFaceText(
+          "—", in: rect, font: faceSmallFont, color: ink.withAlphaComponent(0.65), palette: palette,
+          alignment: .center)
       }
       return
     }
-    if item.isNetwork {
-      networkText(
-        palette: palette,
-        item.value,
-        in: .init(x: rect.minX, y: bottom + split, width: rect.width, height: height - split),
-        font: stackedFont(item))
-      networkText(
-        palette: palette,
-        item.secondary ?? "↓ —",
-        in: .init(x: rect.minX, y: bottom, width: rect.width, height: split),
-        font: stackedFont(item))
-      return
+    let path = NSBezierPath()
+    var continuing = false
+    for (index, value) in values.enumerated() {
+      guard let fraction = domain.fraction(value) else {
+        continuing = false
+        continue
+      }
+      let point = NSPoint(
+        x: rect.minX + rect.width * CGFloat(index) / CGFloat(max(1, values.count - 1)),
+        y: rect.minY + rect.height * CGFloat(fraction))
+      if continuing { path.line(to: point) } else { path.move(to: point) }
+      continuing = true
     }
-    drawLine(
-      item.label,
-      in: .init(x: rect.minX, y: bottom + split, width: rect.width, height: height - split),
-      font: typography.small, color: palette.text, alpha: alpha, shadow: palette.textShadow)
-    drawLine(
-      item.value, in: .init(x: rect.minX, y: bottom, width: rect.width, height: split),
-      font: stackedFont(item), color: valueColor, alpha: alpha, shadow: palette.textShadow)
+    color.setStroke()
+    if dashed { path.setLineDash([2, 1.5], count: 2, phase: 0) }
+    path.lineWidth = max(1, typography.historyStroke)
+    path.lineJoinStyle = .round
+    path.lineCapStyle = .round
+    path.stroke()
   }
 
-  private func drawLine(
-    _ value: String, in rect: NSRect, font: NSFont, color: NSColor, alpha: Double,
-    shadow: NSShadow?
+  private func drawMemoryFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
   ) {
-    guard alpha > 0.003 else { return }
-    var attributes: [NSAttributedString.Key: Any] = [.font: font]
-    if let shadow { attributes[.shadow] = shadow }
-    attributes[.foregroundColor] = color.withAlphaComponent(CGFloat(alpha))
-    let extent = size(value, font: font)
-    (value as NSString).draw(
-      at: .init(x: rect.minX, y: floor(rect.midY - extent.height / 2)),
-      withAttributes: attributes)
+    let diameter = min(18, max(12, rect.height - 6))
+    let ringRect = snapRect(
+      .init(
+        x: rect.minX, y: rect.midY - diameter / 2, width: diameter, height: diameter))
+    drawRing(item.progress, in: ringRect, fill: valueColor, ink: ink.ink)
+    let textX = ringRect.maxX + 3
+    let textWidth = max(0, rect.maxX - textX)
+    let split = rect.height / 2
+    let topRect = NSRect(x: textX, y: rect.midY, width: textWidth, height: split)
+    let bottomRect = NSRect(x: textX, y: rect.minY, width: textWidth, height: split)
+    drawFaceText(
+      item.label, in: topRect, font: faceSmallFont, color: ink.ink, palette: palette,
+      alignment: .right)
+    drawFaceText(
+      item.value, in: bottomRect, font: faceValueFont, color: valueColor, palette: palette,
+      alignment: .right)
+  }
+
+  private func drawRing(_ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor) {
+    let center = NSPoint(x: rect.midX, y: rect.midY)
+    let lineWidth = typography.ringStroke
+    let radius = max(1, min(rect.width, rect.height) / 2 - lineWidth / 2)
+    let track = NSBezierPath()
+    track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+    ink.withAlphaComponent(0.18).setStroke()
+    track.lineWidth = lineWidth
+    track.stroke()
+    guard let progress, progress.isFinite else { return }
+    let fraction = min(1, max(0, progress / 100))
+    guard fraction > 0 else { return }
+    let arc = NSBezierPath()
+    arc.appendArc(
+      withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(fraction) * 360,
+      clockwise: true)
+    fill.setStroke()
+    arc.lineWidth = lineWidth
+    arc.stroke()
+  }
+
+  private func drawDiskFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    let barHeight: CGFloat = min(6, max(4, rect.height * 0.25))
+    let barRect = snapRect(
+      .init(x: rect.minX, y: rect.minY + 3, width: rect.width, height: barHeight))
+    let topHeight = max(10, rect.height - barRect.height - 5)
+    let topRect = NSRect(
+      x: rect.minX, y: rect.minY + barRect.height + 4, width: rect.width, height: topHeight)
+    drawFaceText(
+      "SSD", in: topRect, font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
+    drawFaceText(
+      item.value, in: topRect, font: faceValueFont, color: valueColor, palette: palette,
+      alignment: .right)
+    let radius = barRect.height / 2
+    let track = NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius)
+    ink.ink.withAlphaComponent(0.16).setFill()
+    track.fill()
+    if let progress = item.progress, progress.isFinite {
+      let fraction = CGFloat(min(1, max(0, progress / 100)))
+      if fraction > 0 {
+        NSGraphicsContext.saveGraphicsState()
+        track.addClip()
+        valueColor.setFill()
+        NSRect(
+          x: barRect.minX, y: barRect.minY, width: barRect.width * fraction, height: barRect.height
+        ).fill()
+        NSGraphicsContext.restoreGraphicsState()
+      }
+    }
+    palette.gaugeOutline.setStroke()
+    let outline = NSBezierPath(
+      roundedRect: barRect.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5),
+      yRadius: max(0, radius - 0.5))
+    outline.lineWidth = typography.outlineStroke
+    outline.stroke()
+  }
+
+  private func drawBatteryFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    if item.batteryAbsent {
+      let symbolSize: CGFloat = 16
+      let textWidth = ceil(size(item.value, font: faceSmallFont).width)
+      let gap: CGFloat = 2
+      let groupWidth = symbolSize + gap + textWidth
+      let x = floor(rect.midX - groupWidth / 2)
+      let symbolRect = NSRect(
+        x: x, y: rect.midY - symbolSize / 2, width: symbolSize, height: symbolSize)
+      symbol("powerplug", in: symbolRect, color: valueColor)
+      let textRect = NSRect(
+        x: x + symbolSize + gap, y: rect.minY, width: textWidth, height: rect.height)
+      drawFaceText(
+        item.value, in: textRect, font: faceSmallFont, color: ink.ink, palette: palette,
+        alignment: .left)
+      return
+    }
+    let bodyHeight = min(16, max(10, rect.height * 0.62))
+    let bodyWidth = min(28, max(18, bodyHeight * 1.8))
+    let boltWidth: CGFloat = item.charging ? 9 : 0
+    let boltGap: CGFloat = item.charging ? 4 : 0
+    let groupWidth = bodyWidth + 2 + boltGap + boltWidth
+    let bodyX = floor(rect.midX - groupWidth / 2)
+    let bodyY = floor(rect.midY - bodyHeight / 2)
+    let bodyRect = snapRect(.init(x: bodyX, y: bodyY, width: bodyWidth, height: bodyHeight))
+    let radius = max(2, bodyHeight * 0.22)
+    let inner = bodyRect.insetBy(dx: max(1.5, bodyHeight * 0.13), dy: max(1.5, bodyHeight * 0.13))
+    if let progress = item.progress, progress.isFinite {
+      let fraction = CGFloat(min(1, max(0, progress / 100)))
+      if fraction > 0, inner.width > 0, inner.height > 0 {
+        NSGraphicsContext.saveGraphicsState()
+        let clip = NSBezierPath(
+          roundedRect: inner, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
+        clip.addClip()
+        valueColor.withAlphaComponent(0.24).setFill()
+        NSRect(
+          x: inner.minX, y: inner.minY, width: inner.width * fraction, height: inner.height
+        ).fill()
+        NSGraphicsContext.restoreGraphicsState()
+      }
+    }
+    palette.gaugeOutline.setStroke()
+    let outline = NSBezierPath(roundedRect: bodyRect, xRadius: radius, yRadius: radius)
+    outline.lineWidth = typography.outlineStroke
+    outline.stroke()
+    let caption: String
+    if let progress = item.progress, progress.isFinite, (0...100).contains(progress) {
+      caption = String(format: "%.0f", progress)
+    } else {
+      caption = "—"
+    }
+    drawFaceText(
+      caption, in: bodyRect, font: faceBatteryFont, color: valueColor, palette: palette,
+      alignment: .center)
+    let nubRect = snapRect(
+      .init(
+        x: bodyRect.maxX + 1, y: rect.midY - bodyHeight * 0.2, width: 2, height: bodyHeight * 0.4))
+    fillRounded(nubRect, radius: 1, color: valueColor)
+    if item.charging {
+      let boltHeight = min(14, max(8, rect.height - 4))
+      let boltRect = NSRect(
+        x: nubRect.maxX + boltGap, y: floor(rect.midY - boltHeight / 2), width: boltWidth,
+        height: boltHeight)
+      symbol("bolt.fill", in: boltRect, color: valueColor)
+    }
+  }
+
+  private func drawNetworkFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    let fieldWidth = min(networkFieldWidth, rect.width)
+    let sparkWidth = max(8, rect.width - fieldWidth - 3)
+    let sparkRect = NSRect(
+      x: rect.minX, y: rect.minY + 4, width: sparkWidth, height: max(4, rect.height - 8))
+    let combined = item.values + item.secondValues
+    if combined.contains(where: { $0?.isFinite == true }) {
+      // Both paired series share one domain, as in the graph/history style.
+      let domain = GraphDomain(values: combined, fixedUpper: item.historyMaximum)
+      drawSparkline(
+        item.values, in: sparkRect, domain: domain, color: valueColor, ink: ink.ink,
+        palette: palette, dashed: false)
+      drawSparkline(
+        item.secondValues, in: sparkRect, domain: domain, color: valueColor, ink: ink.ink,
+        palette: palette, dashed: true)
+    } else {
+      drawFaceText(
+        "—", in: sparkRect, font: faceSmallFont, color: ink.ink.withAlphaComponent(0.65),
+        palette: palette, alignment: .center)
+    }
+    let textX = sparkRect.maxX + 3
+    let width = max(0, min(fieldWidth, rect.maxX - textX))
+    let split = rect.height / 2
+    let topRect = NSRect(x: textX, y: rect.midY, width: width, height: split)
+    let bottomRect = NSRect(x: textX, y: rect.minY, width: width, height: split)
+    drawNetworkRate(
+      item.value, in: topRect, font: faceNetworkFont, color: valueColor, palette: palette)
+    drawNetworkRate(
+      item.secondary ?? "↓ —", in: bottomRect, font: faceNetworkFont, color: valueColor,
+      palette: palette)
+  }
+
+  /// Arrow-leading, fixed right-aligned numeric field matching the shared network format.
+  private func drawNetworkRate(
+    _ value: String, in rect: NSRect, font: NSFont, color: NSColor, palette: MenuBarPalette
+  ) {
+    guard let first = value.first, first == "↑" || first == "↓" else {
+      drawFaceText(
+        value, in: rect, font: font, color: color, palette: palette, alignment: .right)
+      return
+    }
+    drawFaceText(
+      String(first), in: rect, font: font, color: color, palette: palette, alignment: .left)
+    drawFaceText(
+      String(value.dropFirst()), in: rect, font: font, color: color, palette: palette,
+      alignment: .right)
+  }
+
+  private func drawSensorFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    let temperature = item.isTemperatureSensor
+    var textRect = rect
+    if temperature {
+      let thermWidth: CGFloat = 10
+      let thermRect = NSRect(
+        x: rect.minX, y: rect.minY + 2, width: thermWidth, height: max(6, rect.height - 4))
+      drawThermometer(
+        item.progress, in: thermRect, fill: valueColor, outline: palette.gaugeOutline,
+        palette: palette)
+      textRect = NSRect(
+        x: thermRect.maxX + 3, y: rect.minY, width: max(0, rect.maxX - thermRect.maxX - 3),
+        height: rect.height)
+    }
+    let split = rect.height / 2
+    let topRect = NSRect(x: textRect.minX, y: rect.midY, width: textRect.width, height: split)
+    let bottomRect = NSRect(
+      x: textRect.minX, y: rect.minY, width: textRect.width, height: split)
+    drawFaceText(
+      item.label, in: topRect, font: faceSmallFont, color: ink.ink, palette: palette,
+      alignment: .left)
+    drawFaceText(
+      item.value, in: bottomRect, font: faceValueFont, color: valueColor, palette: palette,
+      alignment: .right)
+  }
+
+  /// Shared thermometer outline geometry (tube with round cap + full bulb). The bulb arc
+  /// sweeps clockwise from the right tube joint around the bottom to the left joint so the
+  /// fill clip covers the whole bulb and the cap closes over the top without a notch.
+  static func thermometerPath(in rect: NSRect) -> NSBezierPath {
+    let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
+    let halfWidth: CGFloat = 1.35
+    let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
+    let top = rect.maxY - 0.5
+    let jointOffset = sqrt(max(0, bulbRadius * bulbRadius - halfWidth * halfWidth))
+    let jointY = bulbCenter.y + jointOffset
+    let rightAngle = atan2(jointOffset, halfWidth) * 180 / .pi
+    let leftAngle = 180 - rightAngle
+    let path = NSBezierPath()
+    path.move(to: .init(x: bulbCenter.x - halfWidth, y: jointY))
+    path.line(to: .init(x: bulbCenter.x - halfWidth, y: top - halfWidth))
+    path.appendArc(
+      withCenter: .init(x: bulbCenter.x, y: top - halfWidth), radius: halfWidth, startAngle: 180,
+      endAngle: 0, clockwise: true)
+    path.line(to: .init(x: bulbCenter.x + halfWidth, y: jointY))
+    path.appendArc(
+      withCenter: bulbCenter, radius: bulbRadius, startAngle: rightAngle, endAngle: leftAngle,
+      clockwise: true)
+    path.close()
+    return path
+  }
+
+  private func drawThermometer(
+    _ progress: Double?, in rect: NSRect, fill: NSColor, outline: NSColor,
+    palette: MenuBarPalette
+  ) {
+    let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
+    let halfWidth: CGFloat = 1.35
+    let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
+    let path = Self.thermometerPath(in: rect)
+    if let progress, progress.isFinite {
+      let fraction = CGFloat(min(1, max(0, progress / 100)))
+      if fraction > 0 {
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        fill.setFill()
+        let topOfFill = rect.minY + rect.height * fraction
+        let tube = NSRect(
+          x: bulbCenter.x - halfWidth + 0.4, y: rect.minY, width: (halfWidth - 0.4) * 2,
+          height: max(0, topOfFill - rect.minY))
+        tube.fill()
+        NSBezierPath(
+          ovalIn: .init(
+            x: bulbCenter.x - bulbRadius + 1.2, y: bulbCenter.y - bulbRadius + 1.2,
+            width: (bulbRadius - 1.2) * 2, height: (bulbRadius - 1.2) * 2)
+        ).fill()
+        NSGraphicsContext.restoreGraphicsState()
+      }
+    }
+    outline.setStroke()
+    path.lineWidth = typography.outlineStroke
+    path.stroke()
+  }
+
+  private func drawClockFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    if let clock = item.clock {
+      if let second = clock.second {
+        let split = rect.height / 2
+        let topRect = NSRect(x: rect.minX, y: rect.midY, width: rect.width, height: split)
+        let bottomRect = NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: split)
+        drawClock(
+          palette: palette, clock.first, in: topRect, font: faceClockFont, color: valueColor,
+          stacked: true)
+        drawClock(
+          palette: palette, second, in: bottomRect, font: faceClockFont, color: valueColor,
+          stacked: true)
+      } else {
+        drawClock(
+          palette: palette, clock.first, in: rect, font: faceClockFont, color: valueColor,
+          stacked: true)
+      }
+      return
+    }
+    let split = rect.height / 2
+    drawFaceText(
+      item.label, in: .init(x: rect.minX, y: rect.midY, width: rect.width, height: split),
+      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
+    drawFaceText(
+      item.value, in: .init(x: rect.minX, y: rect.minY, width: rect.width, height: split),
+      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+  }
+
+  private func drawWeatherFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    let symbolSize: CGFloat = 16
+    let symbolRect = NSRect(
+      x: rect.minX, y: rect.midY - symbolSize / 2, width: symbolSize, height: symbolSize)
+    symbol(item.symbol, in: symbolRect, color: ink.ink)
+    let textX = rect.minX + symbolSize + 3
+    let width = max(0, rect.maxX - textX)
+    let split = rect.height / 2
+    drawFaceText(
+      item.label, in: .init(x: textX, y: rect.midY, width: width, height: split),
+      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
+    drawFaceText(
+      item.value, in: .init(x: textX, y: rect.minY, width: width, height: split),
+      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+  }
+
+  private func drawOverviewFace(
+    _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
+    palette: MenuBarPalette
+  ) {
+    if item.value == "—" {
+      drawFaceText(
+        item.label, in: rect, font: faceSmallFont, color: ink.ink, palette: palette,
+        alignment: .center)
+      return
+    }
+    let split = rect.height / 2
+    drawFaceText(
+      item.label, in: .init(x: rect.minX, y: rect.midY, width: rect.width, height: split),
+      font: faceSmallFont, color: ink.ink, palette: palette, alignment: .left)
+    drawFaceText(
+      item.value, in: .init(x: rect.minX, y: rect.minY, width: rect.width, height: split),
+      font: faceValueFont, color: valueColor, palette: palette, alignment: .right)
+  }
+
+  /// The Power glyph's low face: on battery at 20% or below the slot never shows a fuller
+  /// battery than the number. The Intelligent battery face uses the real fill level; this
+  /// helper remains the source-reading decision for accessibility/regression coverage.
+  func powerLowFace(for module: Module) -> Bool {
+    guard module == .battery else { return false }
+    return readouts.first { $0.module == module }?.powerLowFace == true
+      || bands[.battery]?.isElevated == true
   }
 
   // MARK: - Cut animation
@@ -465,14 +1063,15 @@ import TinyStatsCore
   static let advanceFrames = 14
   static let wrapFrames = 12
 
-  private func playCut(_ cut: RotateCut) {
+  private func playCut(_ cut: RotateCut, fromIndex: Int? = nil, toIndex: Int? = nil) {
     interruptCut()
     let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
     guard scale > 0, bounds.width > 0, bounds.height > 0 else {
       needsDisplay = true
       return
     }
-    guard let images = renderCutFrames(cut, scale: scale) else {
+    guard let images = renderCutFrames(cut, scale: scale, fromIndex: fromIndex, toIndex: toIndex)
+    else {
       needsDisplay = true
       return
     }
@@ -490,12 +1089,16 @@ import TinyStatsCore
   }
 
   /// Every frame of a cut, start and end states included; nil if any frame fails.
-  func renderCutFrames(_ cut: RotateCut, scale: CGFloat) -> [CGImage]? {
+  func renderCutFrames(
+    _ cut: RotateCut, scale: CGFloat, fromIndex: Int? = nil, toIndex: Int? = nil
+  ) -> [CGImage]? {
     let frames = cut.wraps ? Self.wrapFrames : Self.advanceFrames
     var images: [CGImage] = []
     for index in 0...frames {
       let progress = Double(index) / Double(frames)
-      if let image = renderCutFrame(cut, progress: progress, scale: scale) {
+      if let image = renderCutFrame(
+        cut, progress: progress, scale: scale, fromIndex: fromIndex, toIndex: toIndex)
+      {
         images.append(image)
       }
     }
@@ -532,7 +1135,9 @@ import TinyStatsCore
   var isCutting: Bool { cutView != nil }
   var cutCover: RotateCutFrameView? { cutView }
 
-  private func renderCutFrame(_ cut: RotateCut, progress: Double, scale: CGFloat) -> CGImage? {
+  private func renderCutFrame(
+    _ cut: RotateCut, progress: Double, scale: CGFloat, fromIndex: Int?, toIndex: Int?
+  ) -> CGImage? {
     let width = Int((bounds.width * scale).rounded())
     let height = Int((bounds.height * scale).rounded())
     guard width > 0, height > 0,
@@ -547,175 +1152,66 @@ import TinyStatsCore
     NSGraphicsContext.current = context
     let appearance = effectiveAppearance
     appearance.performAsCurrentDrawingAppearance {
-      drawCut(cut, progress: progress, appearance: appearance)
+      drawCut(
+        cut, progress: progress, appearance: appearance, fromIndex: fromIndex, toIndex: toIndex)
     }
     NSGraphicsContext.current = saved
     return rep.cgImage
   }
 
-  private func drawCut(_ cut: RotateCut, progress t: Double, appearance: NSAppearance) {
+  private func cutReadout(at index: Int?, fallbackModule: Module) -> MenuBarReadout? {
+    if let index, readouts.indices.contains(index), readouts[index].module == fallbackModule {
+      return readouts[index]
+    }
+    return readouts.first { $0.module == fallbackModule }
+  }
+
+  private func drawCut(
+    _ cut: RotateCut, progress t: Double, appearance: NSAppearance, fromIndex: Int?,
+    toIndex: Int?
+  ) {
     guard
-      readouts.contains(where: { $0.module == cut.from }),
-      readouts.contains(where: { $0.module == cut.to })
+      let fromItem = cutReadout(at: fromIndex, fallbackModule: cut.from),
+      let toItem = cutReadout(at: toIndex, fallbackModule: cut.to)
     else { return }
     let palette = MenuBarPalette.resolve(appearance)
-    let ink = RotateSlotPalette.resolve(appearance: appearance, palette: palette)
-    let leadingX = self.leadingX
+    let ink = RotateSlotPalette.resolve(
+      appearance: appearance, palette: palette, increaseContrast: increaseContrast)
     let bounds = self.bounds
-    let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    if paused { drawPauseMarker(palette: palette) }
+    let contrast = increaseContrast
     let planFrom = RotateSlotPlan.plan(
       order: order, unavailable: unavailable, current: cut.from, bands: bands,
-      increaseContrast: contrast)
+      increaseContrast: contrast, currentIndex: fromIndex)
     let planTo = RotateSlotPlan.plan(
       order: order, unavailable: unavailable, current: cut.to, bands: bands,
-      increaseContrast: contrast)
+      increaseContrast: contrast, currentIndex: toIndex)
     let eased = Self.ease(t)
+    drawRail(planFrom, in: bounds, leadingX: leadingX, ink: ink, alpha: 1 - eased)
+    drawRail(planTo, in: bounds, leadingX: leadingX, ink: ink, alpha: eased)
+    let face = faceRect(in: bounds)
+    NSGraphicsContext.saveGraphicsState()
+    NSBezierPath(rect: face).addClip()
     if cut.wraps {
-      // The wrap (last → first) crossfades in place; nothing travels.
-      drawRest(planFrom, in: bounds, leadingX: leadingX, ink: ink, alpha: 1 - eased)
-      drawRest(planTo, in: bounds, leadingX: leadingX, ink: ink, alpha: eased)
+      // Last → first crossfades in place.
+      drawFace(fromItem, in: face, ink: ink, palette: palette, alpha: 1 - eased)
+      drawFace(toItem, in: face, ink: ink, palette: palette, alpha: eased)
     } else {
-      drawAdvance(planFrom, planTo, eased: eased, in: bounds, leadingX: leadingX, ink: ink)
+      // Advance slides and crossfades within the fixed face column.
+      let travel: CGFloat = 4
+      drawFace(
+        fromItem, in: face.offsetBy(dx: -CGFloat(eased) * travel, dy: 0), ink: ink,
+        palette: palette, alpha: 1 - eased)
+      drawFace(
+        toItem, in: face.offsetBy(dx: CGFloat(1 - eased) * travel, dy: 0), ink: ink,
+        palette: palette, alpha: eased)
     }
-    // Label and value crossfade 52 ms at 40–60% of the time, inside the glyph swap.
-    let textMix = Self.smoothstep(0.4, 0.6, t)
-    if textMix < 1 {
-      drawText(
-        for: cut.from, in: textRect(bounds), ink: ink, palette: palette, alpha: 1 - textMix)
-    }
-    if textMix > 0 {
-      drawText(
-        for: cut.to, in: textRect(bounds), ink: ink, palette: palette, alpha: textMix)
-    }
-  }
-
-  private struct MovingMark {
-    var module: Module
-    var dot: Mark
-    /// Icon-ness: 1 is the full glyph, 0 the waiting dot.
-    var iconness: Double
-    var center: NSPoint
-  }
-
-  /// The advance cut: the outgoing icon rises and shrinks into the top row's rightmost
-  /// slot while the bottom row's leftmost dot rises and grows into the icon, glyph and
-  /// disc crossfading between 35% and 65% of the eased progress. Other dots stay still
-  /// (up to five readouts); with capped rows the edge dot stays in its slot and only
-  /// recolours while readouts peel out of it or merge into it. A faithful port of the
-  /// approved renderer's `drawAdvance`.
-  private func drawAdvance(
-    _ from: RotateSlotPlan, _ to: RotateSlotPlan, eased e: Double, in bounds: NSRect,
-    leadingX: CGFloat, ink: RotateSlotPalette
-  ) {
-    let before = marks(from, in: bounds, leadingX: leadingX, ink: ink)
-    let after = marks(to, in: bounds, leadingX: leadingX, ink: ink)
-    var moving: [MovingMark] = []
-
-    // The edge (overflow) dots are owned by their slot, not by a readout: they stay put
-    // and interpolate size, colour and opacity while their membership changes. Members
-    // hidden inside an edge in one plan start or end there, so they can peel out of and
-    // merge into the slot-owned dot.
-    var owned: [Module: (from: Mark?, to: Mark?)] = [:]
-    for row in [RotateDotRow.top, .bottom] {
-      guard
-        let a = from.edgeDot(in: row), let b = to.edgeDot(in: row),
-        abs(a.x - b.x) < 0.000001, a.isEdge || b.isEdge
-      else { continue }
-      let (fillA, alphaA) = ink.dotFill(a.color)
-      let (fillB, alphaB) = ink.dotFill(b.color)
-      let y = rowY(row, in: bounds)
-      let center = NSPoint(x: leadingX + a.x, y: y)
-      drawDisc(
-        center, diameter: Self.lerp(a.diameter, b.diameter, e),
-        fill: fillA == fillB ? fillA : Self.mix(fillA, fillB, e),
-        alpha: Self.lerp(alphaA, alphaB, e))
-      let edgeMark = Mark(
-        kind: .dot, x: Double(center.x), y: Double(y), diameter: a.diameter, fill: fillA,
-        alpha: alphaA)
-      let other = Mark(
-        kind: .dot, x: Double(center.x), y: Double(y), diameter: b.diameter, fill: fillB,
-        alpha: alphaB)
-      for member in a.members { owned[member, default: (nil, nil)].from = edgeMark }
-      for member in b.members { owned[member, default: (nil, nil)].to = other }
-    }
-
-    let keys = Set(before.keys).union(after.keys)
-    for key in keys.sorted(by: { $0.rawValue < $1.rawValue }) {
-      guard let a = before[key], let b = after[key] else { continue }
-      if let ownership = owned[key] {
-        if ownership.from != nil && ownership.to != nil { continue }
-        if let start = ownership.from, b.kind == .dot {
-          // A readout peeling out of the edge: from half size and 0% opacity at the
-          // edge to its own dot one slot in.
-          let x = Self.lerp(start.x, b.x, e)
-          let y = Self.lerp(start.y, b.y, e)
-          drawDisc(
-            .init(x: x, y: y), diameter: Self.lerp(b.diameter * 0.5, b.diameter, e),
-            fill: b.fill, alpha: b.alpha * e)
-          continue
-        }
-        if let end = ownership.to, a.kind == .dot {
-          // A readout merging into the edge: it slides onto the slot and fades.
-          let x = Self.lerp(a.x, end.x, e)
-          let y = Self.lerp(a.y, end.y, e)
-          drawDisc(
-            .init(x: x, y: y), diameter: Self.lerp(a.diameter, a.diameter * 0.5, e),
-            fill: a.fill, alpha: a.alpha * (1 - e))
-          continue
-        }
-      }
-      let x = Self.lerp(a.x, b.x, e)
-      let y = Self.lerp(a.y, b.y, e)
-      if a.kind == .icon && b.kind == .icon {
-        moving.append(MovingMark(module: key, dot: b, iconness: 1, center: .init(x: x, y: y)))
-      } else if a.kind == .icon {
-        // Outgoing: up into the top row.
-        moving.append(MovingMark(module: key, dot: b, iconness: 1 - e, center: .init(x: x, y: y)))
-      } else if b.kind == .icon {
-        // Incoming: up from the bottom row.
-        moving.append(MovingMark(module: key, dot: a, iconness: e, center: .init(x: x, y: y)))
-      } else {
-        // Plain dots interpolate size, colour and opacity in place.
-        let alphaA = a.alpha
-        let alphaB = b.alpha
-        drawDisc(
-          .init(x: x, y: y), diameter: Self.lerp(a.diameter, b.diameter, e),
-          fill: a.fill == b.fill ? a.fill : Self.mix(a.fill, b.fill, e),
-          alpha: Self.lerp(alphaA, alphaB, e))
-      }
-    }
-
-    for mark in moving {
-      drawMorph(mark, ink: ink)
-    }
-  }
-
-  /// One readout morphing between its dot and the 13 pt glyph. The glyph grows from the
-  /// dot size to the icon while a small disc (growing to 6 pt) carries the colour blend;
-  /// glyph and disc crossfade between 35% and 65% of the eased progress.
-  private func drawMorph(_ mark: MovingMark, ink: RotateSlotPalette) {
-    let u = mark.iconness
-    let glyphAlpha = Self.smoothstep(0.35, 0.65, u)
-    let band = bands[mark.module] ?? RotateBand.none
-    if glyphAlpha < 1 {
-      let discAlpha =
-        (1 - glyphAlpha) * Self.lerp(mark.dot.kind == .hidden ? 0 : mark.dot.alpha, 1, u)
-      drawDisc(
-        mark.center, diameter: Self.lerp(mark.dot.diameter, 6, u),
-        fill: Self.mix(mark.dot.fill, ink.onColor(band), u), alpha: discAlpha)
-    }
-    if glyphAlpha > 0.003 {
-      drawModuleGlyph(
-        mark.module, band: band, center: mark.center,
-        size: Self.lerp(mark.dot.diameter, RotateSlotMetrics.iconSize, u), ink: ink,
-        alpha: glyphAlpha)
-    }
+    NSGraphicsContext.restoreGraphicsState()
   }
 
   // MARK: - Interpolation
 
-  /// The approved advance easing: CSS ease-in-out, cubic-bezier(0.42, 0, 0.58, 1),
-  /// symmetric so the two marks leave and arrive together.
+  /// Approved advance easing: CSS ease-in-out, cubic-bezier(0.42, 0, 0.58, 1).
   static func ease(_ x: Double) -> Double {
     guard x > 0 else { return 0 }
     guard x < 1 else { return 1 }

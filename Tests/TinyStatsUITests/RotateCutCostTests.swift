@@ -81,7 +81,7 @@ private func milliseconds(_ duration: Duration) -> Double {
 }
 
 @Test @MainActor func rotateCutCostInterruptReleasesTheCover() throws {
-  let view = slotView(appearance: .aqua)
+  let view = slotView(appearance: .aqua, animatesCuts: true)
   view.tick(now: RotateAdvancer.dwell, clockOnly: false)
   _ = try #require(view.cutCover)
   view.interruptCut()
