@@ -547,7 +547,7 @@ struct RotateFaceGeometry: Equatable {
   private func drawFaceIcon(
     _ symbolName: String, in geometry: RotateFaceGeometry, color: NSColor
   ) {
-    symbol(symbolName, in: geometry.iconBox, color: color, size: Self.iconSize)
+    aspectFitSymbol(symbolName, in: geometry.iconBox, color: color, size: Self.iconSize)
   }
 
   private func fillRounded(_ rect: NSRect, radius: CGFloat, color: NSColor) {
@@ -822,7 +822,7 @@ struct RotateFaceGeometry: Equatable {
       let groupWidth = symbolSize + gap + textWidth
       let x = floor(rect.midX - groupWidth / 2)
       let symbolBox = NSRect(x: x, y: rect.minY, width: symbolSize, height: rect.height)
-      symbol("powerplug", in: symbolBox, color: valueColor, size: symbolSize)
+      aspectFitSymbol("powerplug", in: symbolBox, color: valueColor, size: symbolSize)
       let extent = size(item.value, font: faceSmallFont)
       drawText(
         item.value,
@@ -833,7 +833,7 @@ struct RotateFaceGeometry: Equatable {
     }
     let bodyHeight = min(18, max(11, rect.height * 0.66))
     let bodyWidth = min(30, max(20, bodyHeight * 1.85))
-    let boltWidth: CGFloat = item.charging ? 9 : 0
+    let boltWidth: CGFloat = item.charging ? 10 : 0
     let boltGap: CGFloat = item.charging ? 4 : 0
     let groupWidth = bodyWidth + 2 + boltGap + boltWidth
     let bodyX = floor(rect.midX - groupWidth / 2)
@@ -876,7 +876,7 @@ struct RotateFaceGeometry: Equatable {
       let boltRect = NSRect(
         x: nubRect.maxX + boltGap, y: floor(rect.midY - boltHeight / 2), width: boltWidth,
         height: boltHeight)
-      symbol("bolt.fill", in: boltRect, color: valueColor)
+      aspectFitSymbol("bolt.fill", in: boltRect, color: valueColor, size: 14)
     }
   }
 
@@ -941,20 +941,30 @@ struct RotateFaceGeometry: Equatable {
     drawFaceIcon(Module.clock.symbol, in: geometry, color: valueColor)
     if let clock = item.clock {
       let width = max(0, rect.width - Self.gridChromeWidth)
-      let topRow = geometry.rowRect(
-        centerY: geometry.labelCenterY, font: faceClockFont, width: width)
-      let bottomRow = geometry.rowRect(
-        centerY: geometry.valueCenterY, font: faceClockFont, width: width)
       if let second = clock.second {
+        // Two-line custom content uses the smaller 10.5 pt stacked font and keeps both
+        // row baselines inside the bar so descenders are never clipped at 22/24 pt.
+        let font = faceNetworkFont
+        let lineHeight = RotateFaceGeometry.lineHeight(for: font)
+        let topRow = NSRect(
+          x: geometry.contentOriginX,
+          y: max(0, floor(geometry.labelCenterY - lineHeight / 2)),
+          width: width, height: lineHeight)
+        let bottomRow = NSRect(
+          x: geometry.contentOriginX,
+          y: max(0, floor(geometry.valueCenterY - lineHeight / 2)),
+          width: width, height: lineHeight)
         drawClock(
-          palette: palette, clock.first, in: topRow, font: faceClockFont, color: valueColor,
-          stacked: true)
+          palette: palette, clock.first, in: topRow, font: font, color: valueColor, stacked: true)
         drawClock(
-          palette: palette, second, in: bottomRow, font: faceClockFont, color: valueColor,
-          stacked: true)
+          palette: palette, second, in: bottomRow, font: font, color: valueColor, stacked: true)
       } else {
+        // Single-line custom content is vertically centred in the bar at the shared
+        // content x origin, matching the pre-shared-grid treatment.
+        let line = NSRect(
+          x: geometry.contentOriginX, y: rect.minY, width: width, height: rect.height)
         drawClock(
-          palette: palette, clock.first, in: bottomRow, font: faceClockFont, color: valueColor,
+          palette: palette, clock.first, in: line, font: faceClockFont, color: valueColor,
           stacked: true)
       }
       return
