@@ -262,9 +262,53 @@ public struct RotateAdvancer: Sendable, Equatable {
   public static let dwell: Double = 4
 
   public private(set) var current: Module?
+  /// Index into the module/readout order supplied on the last tick or scroll step.
+  /// Duplicate modules (multiple custom clock entries) therefore remain distinct turns.
+  public private(set) var currentIndex: Int?
+  /// Outgoing index for the most recent cut, so a duplicate clock can animate its own
+  /// outgoing content to its own incoming content.
+  public private(set) var previousIndex: Int?
   private var lastCutAt: Double?
 
   public init() {}
+
+  private static func availableIndices(order: [Module], unavailable: Set<Module>) -> [Int] {
+    order.indices.filter { !unavailable.contains(order[$0]) }
+  }
+
+  private static func elevatedIndices(
+    order: [Module], available: [Int], bands: [Module: RotateBand]
+  ) -> [Int] {
+    available.filter { (bands[order[$0]] ?? .none).isElevated }
+      .sorted { left, right in
+        let leftBand = bands[order[left]] ?? .none
+        let rightBand = bands[order[right]] ?? .none
+        if leftBand != rightBand { return leftBand > rightBand }
+        return left < right
+      }
+  }
+
+  private mutating func resolvedCurrentIndex(in order: [Module]) -> Int? {
+    if let index = currentIndex, order.indices.contains(index), let current,
+      order[index] == current
+    {
+      return index
+    }
+    guard let current, let index = order.firstIndex(of: current) else { return nil }
+    currentIndex = index
+    return index
+  }
+
+  private mutating func start(
+    order: [Module], available: [Int], elevated: [Int], now: Double
+  ) -> RotateCut? {
+    let index = elevated.first ?? available.first
+    currentIndex = index
+    current = index.map { order[$0] }
+    previousIndex = nil
+    lastCutAt = now
+    return nil
+  }
 
   /// One sampler tick using bands. Kept as a separate overload so pure normal rotation
   /// remains independently testable.
@@ -274,16 +318,15 @@ public struct RotateAdvancer: Sendable, Equatable {
   ) -> RotateCut? {
     // Overview is never a readout; filter defensively so it can never rotate.
     let order = order.filter { $0 != .overview }
-    let cycle = order.filter { !unavailable.contains($0) }
-    guard !cycle.isEmpty, now.isFinite else { return nil }
-    let elevated = Self.elevatedPriority(order: order, cycle: cycle, bands: bands)
-    guard let showing = current, order.contains(showing) else {
+    let available = Self.availableIndices(order: order, unavailable: unavailable)
+    guard !available.isEmpty, now.isFinite else { return nil }
+    let elevated = Self.elevatedIndices(order: order, available: available, bands: bands)
+    guard let showingIndex = resolvedCurrentIndex(in: order) else {
       // First display, or the current readout was removed from the menu bar.
-      current = elevated.first ?? cycle.first
-      lastCutAt = now
-      return nil
+      return start(order: order, available: available, elevated: elevated, now: now)
     }
     guard !frozen else { return nil }
+    let from = order[showingIndex]
     if !elevated.isEmpty {
       guard let lastCutAt else {
         self.lastCutAt = now
@@ -291,51 +334,55 @@ public struct RotateAdvancer: Sendable, Equatable {
       }
       // A newly elevated (or unavailable elevated) readout is never left on screen
       // while normal rotation shows it: preempt immediately on this tick.
-      if !elevated.contains(showing) {
-        let next = elevated.first!
+      if !elevated.contains(showingIndex) {
+        let nextIndex = elevated[0]
+        let next = order[nextIndex]
         self.lastCutAt = now
+        previousIndex = showingIndex
+        currentIndex = nextIndex
         current = next
-        return RotateCut(
-          from: showing, to: next,
-          wraps: (order.firstIndex(of: next) ?? 0) < (order.firstIndex(of: showing) ?? 0))
+        return RotateCut(from: from, to: next, wraps: nextIndex < showingIndex)
       }
       guard now >= lastCutAt + Self.dwell else { return nil }
       guard elevated.count > 1 else {
         self.lastCutAt = now
         return nil
       }
-      let index = elevated.firstIndex(of: showing)!
-      let next = elevated[(index + 1) % elevated.count]
+      let position = elevated.firstIndex(of: showingIndex)!
+      let nextIndex = elevated[(position + 1) % elevated.count]
+      let next = order[nextIndex]
       self.lastCutAt = now
+      previousIndex = showingIndex
+      currentIndex = nextIndex
       current = next
-      return RotateCut(
-        from: showing, to: next,
-        wraps: (order.firstIndex(of: next) ?? 0) < (order.firstIndex(of: showing) ?? 0))
+      return RotateCut(from: from, to: next, wraps: nextIndex < showingIndex)
     }
     guard let lastCutAt, now >= lastCutAt + Self.dwell else {
       if self.lastCutAt == nil { self.lastCutAt = now }
       return nil
     }
-    guard cycle.count > 1 else {
+    guard available.count > 1 else {
       self.lastCutAt = now
       return nil
     }
-    let position = order.firstIndex(of: showing)!
-    var next: Module?
+    var nextIndex: Int?
     for offset in 1...order.count {
-      let candidate = order[(position + offset) % order.count]
-      if !unavailable.contains(candidate) {
-        next = candidate
+      let candidate = (showingIndex + offset) % order.count
+      if !unavailable.contains(order[candidate]) {
+        nextIndex = candidate
         break
       }
     }
-    guard let next else { return nil }
+    guard let nextIndex else { return nil }
+    let next = order[nextIndex]
     self.lastCutAt = now
     // Wrap detection follows the enabled order: moving to an earlier readout is the
     // last → first crossfade.
-    let wraps = order.firstIndex(of: next)! < position
+    let wraps = nextIndex < showingIndex
+    previousIndex = showingIndex
+    currentIndex = nextIndex
     current = next
-    return RotateCut(from: showing, to: next, wraps: wraps)
+    return RotateCut(from: from, to: next, wraps: wraps)
   }
 
   public mutating func tick(
@@ -369,39 +416,51 @@ public struct RotateAdvancer: Sendable, Equatable {
 
   /// Manual browsing (pointer-over scroll): previous/next over every enabled available
   /// readout in menu-bar order, wrapping around and ignoring anomaly priority so the user
-  /// can inspect any metric. Resets the dwell timer from `now`; `direction > 0` is next
-  /// (scroll down), `direction < 0` is previous (scroll up).
+  /// can inspect any metric (including each configured custom clock entry). Resets the
+  /// dwell timer from `now`; `direction > 0` is next (scroll down), `direction < 0` is
+  /// previous (scroll up).
   public mutating func manualStep(
     order: [Module], unavailable: Set<Module>, direction: Int, now: Double
   ) -> RotateCut? {
     guard direction != 0, now.isFinite else { return nil }
     let order = order.filter { $0 != .overview }
-    let cycle = order.filter { !unavailable.contains($0) }
-    guard !cycle.isEmpty else { return nil }
-    guard let showing = current, cycle.contains(showing) else {
+    let available = Self.availableIndices(order: order, unavailable: unavailable)
+    guard !available.isEmpty else { return nil }
+    guard let showingIndex = resolvedCurrentIndex(in: order), available.contains(showingIndex)
+    else {
       // Establish a display on the first manual step without pretending to cut.
-      let target = direction > 0 ? cycle.first! : cycle.last!
-      current = target
+      let target = direction > 0 ? available.first! : available.last!
+      previousIndex = nil
+      currentIndex = target
+      current = order[target]
       lastCutAt = now
       return nil
     }
-    guard cycle.count > 1 else {
+    guard available.count > 1 else {
       lastCutAt = now
       return nil
     }
-    let index = cycle.firstIndex(of: showing)!
+    let position = available.firstIndex(of: showingIndex)!
     let step = direction > 0 ? 1 : -1
-    let nextIndex = (index + step + cycle.count) % cycle.count
-    let next = cycle[nextIndex]
-    let wraps = (direction > 0 && index == cycle.count - 1) || (direction < 0 && index == 0)
+    let nextPosition = (position + step + available.count) % available.count
+    let nextIndex = available[nextPosition]
+    let wraps =
+      (direction > 0 && position == available.count - 1)
+      || (direction < 0 && position == 0)
+    let from = order[showingIndex]
+    let next = order[nextIndex]
     lastCutAt = now
+    previousIndex = showingIndex
+    currentIndex = nextIndex
     current = next
-    return RotateCut(from: showing, to: next, wraps: wraps)
+    return RotateCut(from: from, to: next, wraps: wraps)
   }
 
   /// Reset rotation and dwell state (leaving/entering Intelligent).
   public mutating func reset() {
     current = nil
+    currentIndex = nil
+    previousIndex = nil
     lastCutAt = nil
   }
 }
@@ -539,17 +598,32 @@ public struct RotateSlotPlan: Equatable, Sendable {
 
   public static func plan(
     order: [Module], unavailable: Set<Module>, current: Module,
-    bands: [Module: RotateBand], increaseContrast: Bool = false
+    bands: [Module: RotateBand], increaseContrast: Bool = false,
+    currentIndex: Int? = nil
   ) -> Self {
-    var cycle = order.filter { $0 != .overview && !unavailable.contains($0) }
+    let available = order.enumerated().filter {
+      $0.element != .overview && !unavailable.contains($0.element)
+    }
+    var cycle = available.map(\.element)
+    var currentPosition: Int?
     if current == .overview {
       // Safe fallback when every enabled readout is hidden/unavailable.
       cycle = [.overview]
-    } else if !cycle.contains(current) {
+      currentPosition = 0
+    } else if let currentIndex, order.indices.contains(currentIndex),
+      order[currentIndex] == current,
+      let position = available.firstIndex(where: { $0.offset == currentIndex })
+    {
+      currentPosition = position
+    } else if let position = available.firstIndex(where: { $0.element == current }) {
+      currentPosition = position
+    } else {
       // The readout on screen during a mid-dwell missing reading stays on the rail.
-      cycle.insert(current, at: min(order.firstIndex(of: current) ?? 0, cycle.count))
+      let position = min(order.firstIndex(of: current) ?? 0, cycle.count)
+      cycle.insert(current, at: position)
+      currentPosition = position
     }
-    let index = cycle.firstIndex(of: current) ?? 0
+    let index = currentPosition ?? 0
     let before = Array(cycle[..<index])
     let after = Array(cycle[(index + 1)...])
     let total = min(RotateSlotMetrics.railCapacity, before.count + after.count)

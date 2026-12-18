@@ -401,13 +401,8 @@ import TinyStatsCore
       item.length = view.preferredWidth
       if let button = item.button { view.frame = button.bounds }
       view.needsDisplay = true
-      if let view = view as? RotateSlotView {
-        // Clicking the slot opens the readout on screen; the label speaks the rotation,
-        // its position and every elevated readout, and help exposes scroll switching.
-        let current = view.routedModule
-        item.button?.toolTip = Self.intelligentToolTip(module: current, paused: paused)
-        item.button?.setAccessibilityLabel("TinyStats: \(view.spokenSummary())")
-        item.button?.setAccessibilityHelp(Self.intelligentHelp(module: current))
+      if view is RotateSlotView {
+        // The shared refresh below updates tooltip/accessibility for the current readout.
         continue
       }
       let title = modules.map {
@@ -417,7 +412,22 @@ import TinyStatsCore
         "TinyStats\(paused ? " · paused":"") — click for details; right-click for options"
       item.button?.setAccessibilityLabel("TinyStats \(title)")
     }
+    if rotate { refreshRotateChrome(paused: paused) }
   }
+
+  /// Refresh the Intelligent item's tooltip and accessibility label/help from the readout
+  /// currently displayed. Called after each sampler update and immediately after a
+  /// pointer-over scroll switch, so click routing and spoken chrome never disagree.
+  func refreshRotateChrome(paused: Bool) {
+    for target in targets {
+      guard let slot = target.readout as? RotateSlotView else { continue }
+      let current = slot.routedModule
+      target.button.toolTip = Self.intelligentToolTip(module: current, paused: paused)
+      target.button.setAccessibilityLabel("TinyStats: \(slot.spokenSummary())")
+      target.button.setAccessibilityHelp(Self.intelligentHelp(module: current))
+    }
+  }
+
   static func intelligentToolTip(module: Module, paused: Bool) -> String {
     "TinyStats\(paused ? " · paused":"") — click for \(module.title) details; scroll to switch; right-click for options"
   }

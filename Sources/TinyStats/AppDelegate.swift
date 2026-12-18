@@ -1047,9 +1047,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       }),
       let slot = target.readout as? RotateSlotView
     else { return false }
-    slot.handleScroll(
+    if slot.handleScroll(
       deltaY: deltaY, precise: precise, phase: phase, momentum: momentum, timestamp: timestamp,
       now: ProcessInfo.processInfo.systemUptime)
+    {
+      statusItems.refreshRotateChrome(paused: paused)
+    }
     return true
   }
   @objc private func showWelcome() {

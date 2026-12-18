@@ -71,9 +71,10 @@ import AppKit
 /// completed rotation cuts (0 shows the first available/elevated readout).
 @MainActor func slotView(
   appearance: NSAppearance.Name, cuts: Int = 0, readouts: [MenuBarReadout]? = nil,
-  bands: [Module: RotateBand] = [:]
+  bands: [Module: RotateBand] = [:], animatesCuts: Bool = false
 ) -> RotateSlotView {
   let view = RotateSlotView()
+  view.animatesCuts = animatesCuts
   view.appearance = NSAppearance(named: appearance)
   view.readouts = readouts ?? rotateReadouts()
   view.bands = bands

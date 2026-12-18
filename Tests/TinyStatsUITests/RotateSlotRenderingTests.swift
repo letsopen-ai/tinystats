@@ -98,7 +98,7 @@ private func inkPixels(_ image: CGImage) -> Int {
     }
   }
   // 1× and 3× pixel sizes and ink for representative faces in both appearances.
-  for module in [Module.cpu, .battery, .network] {
+  for module in [Module.cpu, .battery, .network, .sensors] {
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
       let view = faceView(module, appearance: appearance)
       let label = appearance == .aqua ? "light" : "dark"
@@ -605,7 +605,7 @@ private func inkPixels(_ image: CGImage) -> Int {
 }
 
 @Test @MainActor func intelligentSlotCutsNeverEndBlankAndInterruptToEndState() throws {
-  let view = slotView(appearance: .aqua)
+  let view = slotView(appearance: .aqua, animatesCuts: true)
   view.tick(now: RotateAdvancer.dwell, clockOnly: false)
   let cover = try #require(view.cutCover)
   let layer = try #require(cover.layer)
@@ -648,7 +648,7 @@ private func inkPixels(_ image: CGImage) -> Int {
 }
 
 @Test @MainActor func intelligentCutIsReleasedWhenTheItemLeavesItsWindow() throws {
-  let view = slotView(appearance: .aqua)
+  let view = slotView(appearance: .aqua, animatesCuts: true)
   view.tick(now: RotateAdvancer.dwell, clockOnly: false)
   let cover = try #require(view.cutCover)
   #expect(cover.layer?.animation(forKey: RotateCutFrameView.animationKey) != nil)
@@ -661,7 +661,7 @@ private func inkPixels(_ image: CGImage) -> Int {
 
 @Test @MainActor func rotateControllerPushesTheDropdownToTheSlotAtOnce() throws {
   _ = NSApplication.shared
-  let slot = slotView(appearance: .aqua)
+  let slot = slotView(appearance: .aqua, animatesCuts: true)
   let button = NSButton(frame: .init(x: 0, y: 0, width: slot.preferredWidth, height: 24))
   slot.frame = button.bounds
   button.addSubview(slot)
@@ -789,6 +789,7 @@ private func inkPixels(_ image: CGImage) -> Int {
   window.isReleasedWhenClosed = false
   window.orderFrontRegardless()
   let slot = RotateSlotView()
+  slot.animatesCuts = false
   slot.readouts = rotateReadouts().filter { $0.module == .cpu || $0.module == .memory }
   slot.tick(now: 0, clockOnly: false)
   slot.frame = .init(x: 0, y: 0, width: slot.preferredWidth, height: 24)
@@ -819,12 +820,26 @@ private func inkPixels(_ image: CGImage) -> Int {
       screenPoint: point))
   slot.interruptCut()
   #expect(slot.spokenSummary().hasPrefix("Memory 58 percent"))
+  // Tooltip and accessibility chrome update immediately with the scroll switch.
+  #expect(button.toolTip?.contains("Memory details") == true)
+  #expect(button.accessibilityLabel()?.contains("Memory 58 percent") == true)
+  #expect(button.accessibilityHelp()?.contains("Memory details") == true)
   // Scrolling elsewhere in the app passes through and never switches the item.
   #expect(
     !app.handleStatusScroll(
       deltaY: -1, precise: false, phase: .none, momentum: false, timestamp: 2,
       screenPoint: .init(x: point.x - 600, y: point.y - 400)))
   #expect(slot.spokenSummary().hasPrefix("Memory 58 percent"))
+  // Scrolling back up refreshes chrome to the previous readout immediately.
+  #expect(
+    app.handleStatusScroll(
+      deltaY: 1, precise: false, phase: .none, momentum: false, timestamp: 5,
+      screenPoint: point))
+  slot.interruptCut()
+  #expect(slot.spokenSummary().hasPrefix("CPU 23 percent"))
+  #expect(button.toolTip?.contains("CPU details") == true)
+  #expect(button.accessibilityLabel()?.contains("CPU 23 percent") == true)
+  #expect(button.accessibilityHelp()?.contains("CPU details") == true)
   // In Separate/One the Intelligent handler never consumes scrolling.
   var separate = settings
   separate.layout = .separate
@@ -890,4 +905,118 @@ private func inkPixels(_ image: CGImage) -> Int {
       #expect(inkPixels(rep) > 10, "\(module.title) at \(height)")
     }
   }
+}
+
+@MainActor private func multiClockReadouts() -> [MenuBarReadout] {
+  var settings = Settings()
+  settings.layout = .rotate
+  settings.clockMenu.custom = true
+  settings.clockMenu.entries = [
+    ClockMenuEntry(
+      name: "AAA", zone: "UTC", firstLine: "{name} {hour24}:{minute}", secondLine: "{zone}"),
+    ClockMenuEntry(
+      name: "BBB", zone: "UTC", firstLine: "{name}", secondLine: "{hour24}:{minute}:{second}"),
+  ]
+  var snapshot = Snapshot()
+  snapshot.timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+  snapshot.uptime = 0
+  snapshot.cpu = CPUReading(usage: 23, cores: [], load: [])
+  snapshot.memory = MemoryReading(
+    total: 100, active: 58, inactive: 0, wired: 0, compressed: 0, free: 42, speculative: 0,
+    purgeable: 0, swapUsed: 0, swapTotal: 0, pressure: 1)
+  let clocks = MenuBarReadout.makeAll(
+    module: .clock, snapshot: snapshot, settings: settings, history: [],
+    clockDate: snapshot.timestamp)
+  let cpu = MenuBarReadout.make(
+    module: .cpu, snapshot: snapshot, settings: settings, history: [])
+  let memory = MenuBarReadout.make(
+    module: .memory, snapshot: snapshot, settings: settings, history: [])
+  return [cpu] + clocks + [memory]
+}
+
+@Test @MainActor func intelligentRotationAndScrollReachEveryCustomClockEntry() throws {
+  let readouts = multiClockReadouts()
+  #expect(readouts.filter { $0.module == .clock }.count == 2)
+  let view = RotateSlotView()
+  view.animatesCuts = false
+  view.appearance = NSAppearance(named: .aqua)
+  view.readouts = readouts
+  view.tick(now: 0, clockOnly: false)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 4"))
+  // Timed rotation reaches first clock, second clock, Memory, then wraps to CPU.
+  view.tick(now: 4, clockOnly: false)
+  view.interruptCut()
+  let firstClockSummary = view.spokenSummary()
+  #expect(firstClockSummary.hasPrefix("Time AAA"))
+  #expect(firstClockSummary.contains("2 of 4"))
+  let firstClockImage = try png(
+    try render(view, name: "intelligent-clock-multi-AAA"))
+  view.tick(now: 8, clockOnly: false)
+  view.interruptCut()
+  let secondClockSummary = view.spokenSummary()
+  #expect(secondClockSummary.hasPrefix("Time BBB"))
+  #expect(secondClockSummary.contains("3 of 4"))
+  #expect(secondClockSummary != firstClockSummary)
+  let secondClockImage = try png(
+    try render(view, name: "intelligent-clock-multi-BBB"))
+  #expect(secondClockImage != firstClockImage)
+  view.tick(now: 12, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("Memory 58 percent, 4 of 4"))
+  view.tick(now: 16, clockOnly: false)
+  view.interruptCut()
+  #expect(view.spokenSummary().hasPrefix("CPU 23 percent, 1 of 4"))
+
+  // Scroll down from CPU visits both clocks, Memory, and wraps; scroll up walks back.
+  view.hovered = true
+  let down = [("Time AAA", 2), ("Time BBB", 3), ("Memory 58 percent", 4), ("CPU 23 percent", 1)]
+  for (index, (prefix, position)) in down.enumerated() {
+    #expect(
+      view.handleScroll(
+        deltaY: -1, precise: false, phase: .none, momentum: false,
+        timestamp: Double(index + 1), now: Double(index + 20)))
+    view.interruptCut()
+    let summary = view.spokenSummary()
+    #expect(summary.hasPrefix(prefix), "\(summary)")
+    #expect(summary.contains("\(position) of 4"), "\(summary)")
+  }
+  let up = [("Memory 58 percent", 4), ("Time BBB", 3), ("Time AAA", 2), ("CPU 23 percent", 1)]
+  for (index, (prefix, position)) in up.enumerated() {
+    #expect(
+      view.handleScroll(
+        deltaY: 1, precise: false, phase: .none, momentum: false,
+        timestamp: Double(index + 10), now: Double(index + 30)))
+    view.interruptCut()
+    let summary = view.spokenSummary()
+    #expect(summary.hasPrefix(prefix), "\(summary)")
+    #expect(summary.contains("\(position) of 4"), "\(summary)")
+  }
+}
+
+@Test @MainActor func intelligentThermometerPathIsWellFormedAndRendersAt8x() throws {
+  let rect = NSRect(x: 0, y: 0, width: 10, height: 20)
+  let path = RotateSlotView.thermometerPath(in: rect)
+  let bulbRadius: CGFloat = 3.2
+  let halfWidth: CGFloat = 1.35
+  let center = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
+  let top = rect.maxY - 0.5
+  // Round cap covers its top centre (not a 270° notch).
+  #expect(path.contains(.init(x: center.x, y: top - 0.4)))
+  #expect(path.contains(.init(x: center.x, y: top - halfWidth)))
+  // Both sides of the full bulb are inside the outline, not cut by a chord.
+  #expect(path.contains(.init(x: center.x + bulbRadius - 0.4, y: center.y)))
+  #expect(path.contains(.init(x: center.x - bulbRadius + 0.4, y: center.y)))
+  #expect(path.contains(.init(x: center.x, y: center.y - bulbRadius + 0.4)))
+  #expect(!path.contains(.init(x: center.x + bulbRadius + 0.5, y: center.y)))
+  #expect(!path.contains(.init(x: center.x, y: top + 0.5)))
+  #expect(abs(path.bounds.minX - (center.x - bulbRadius)) < 0.05)
+  #expect(abs(path.bounds.maxX - (center.x + bulbRadius)) < 0.05)
+  #expect(abs(path.bounds.minY - (center.y - bulbRadius)) < 0.05)
+  #expect(abs(path.bounds.maxY - top) < 0.05)
+  let view = faceView(.sensors)
+  let rep = try render(view, name: "intelligent-sensor-temperature-8x", scale: 8)
+  #expect(rep.pixelsWide == Int(ceil(view.bounds.width * 8)))
+  #expect(rep.pixelsHigh == 192)
+  #expect(inkPixels(rep) > 200)
 }

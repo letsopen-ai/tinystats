@@ -35,7 +35,7 @@ python3 scripts/benchmark-app.py --menubar-rotate --warmup 15 --duration 60 --ou
 python3 scripts/benchmark-app.py --menubar-one --warmup 15 --duration 60 --output build/menubar-one.json
 ```
 
-Both flags seed CPU, GPU, Memory, Disks, Network, Sensors, Battery and Time with the default stacked style, standard size and regular weight. The seeded settings differ only in `menuBarLayout: "rotate"` (the legacy raw value for Intelligent). Weather stays off. Both are closed-popover workloads, so they cannot be combined with window or Settings workloads, or with `--menubar-mixed`, `--battery-formats`, `--clock-formats` or `--clock-graphics`.
+Both flags seed CPU, GPU, Memory, Disks, Network, Sensors, Battery and Time with default stacked styles, standard size and regular weight; One uses those seeded styles, while Intelligent ignores per-module styles/fonts and renders its purpose-built faces with the seeded regular weight. The seeded settings differ only in `menuBarLayout: "rotate"` (the legacy raw value for Intelligent). Weather stays off. Both are closed-popover workloads, so they cannot be combined with window or Settings workloads, or with `--menubar-mixed`, `--battery-formats`, `--clock-formats` or `--clock-graphics`.
 
 In the two JSON files, first check that `menubar_layout` is `rotate` (Intelligent) and `one` respectively and that `executable_sha256` matches. Then compare:
 

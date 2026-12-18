@@ -198,6 +198,80 @@ private let nine = [
   #expect(single.current == .cpu)
 }
 
+@Test func rotateAdvancerGivesEachDuplicateClockEntryItsOwnTurn() {
+  let order: [Module] = [.cpu, .clock, .clock, .memory]
+  var advancer = RotateAdvancer()
+  _ = advancer.tick(order: order, unavailable: [], bands: [:], now: 0, frozen: false)
+  #expect(advancer.current == .cpu && advancer.currentIndex == 0)
+  #expect(
+    advancer.tick(order: order, unavailable: [], bands: [:], now: 4, frozen: false)
+      == RotateCut(from: .cpu, to: .clock, wraps: false))
+  #expect(advancer.current == .clock && advancer.currentIndex == 1)
+  // The second configured clock entry is its own turn, not the first repeated.
+  #expect(
+    advancer.tick(order: order, unavailable: [], bands: [:], now: 8, frozen: false)
+      == RotateCut(from: .clock, to: .clock, wraps: false))
+  #expect(advancer.current == .clock && advancer.currentIndex == 2)
+  #expect(
+    advancer.tick(order: order, unavailable: [], bands: [:], now: 12, frozen: false)
+      == RotateCut(from: .clock, to: .memory, wraps: false))
+  #expect(advancer.current == .memory && advancer.currentIndex == 3)
+  #expect(
+    advancer.tick(order: order, unavailable: [], bands: [:], now: 16, frozen: false)
+      == RotateCut(from: .memory, to: .cpu, wraps: true))
+  #expect(advancer.current == .cpu && advancer.currentIndex == 0)
+}
+
+@Test func rotateAdvancerManualScrollWalksEveryDuplicateClockEntryAndWraps() {
+  let order: [Module] = [.cpu, .clock, .clock, .memory]
+  var advancer = RotateAdvancer()
+  _ = advancer.tick(order: order, unavailable: [], bands: [:], now: 0, frozen: false)
+  // Scroll down: cpu -> clock 1 -> clock 2 -> memory -> cpu (wrap).
+  let down = [
+    RotateCut(from: .cpu, to: .clock, wraps: false),
+    RotateCut(from: .clock, to: .clock, wraps: false),
+    RotateCut(from: .clock, to: .memory, wraps: false),
+    RotateCut(from: .memory, to: .cpu, wraps: true),
+  ]
+  for (index, expected) in down.enumerated() {
+    #expect(
+      advancer.manualStep(order: order, unavailable: [], direction: 1, now: Double(index + 1))
+        == expected)
+    #expect(advancer.currentIndex == (index + 1) % order.count)
+  }
+  // Scroll up from cpu wraps to memory, then visits the second and first clocks backwards.
+  let up = [
+    RotateCut(from: .cpu, to: .memory, wraps: true),
+    RotateCut(from: .memory, to: .clock, wraps: false),
+    RotateCut(from: .clock, to: .clock, wraps: false),
+    RotateCut(from: .clock, to: .cpu, wraps: false),
+  ]
+  for (index, expected) in up.enumerated() {
+    #expect(
+      advancer.manualStep(order: order, unavailable: [], direction: -1, now: Double(index + 10))
+        == expected)
+    #expect(advancer.currentIndex == [3, 2, 1, 0][index])
+  }
+}
+
+@Test func rotateAdvancerKeepsClockIndicesWhenUnavailableItemsAreSkipped() {
+  let order: [Module] = [.cpu, .clock, .clock, .memory]
+  var advancer = RotateAdvancer()
+  _ = advancer.tick(
+    order: order, unavailable: [.memory], bands: [:], now: 0, frozen: false)
+  _ = advancer.tick(
+    order: order, unavailable: [.memory], bands: [:], now: 4, frozen: false)
+  #expect(advancer.currentIndex == 1)
+  _ = advancer.tick(
+    order: order, unavailable: [.memory], bands: [:], now: 8, frozen: false)
+  #expect(advancer.currentIndex == 2)
+  // Skips the unavailable memory and wraps to cpu.
+  #expect(
+    advancer.tick(order: order, unavailable: [.memory], bands: [:], now: 12, frozen: false)
+      == RotateCut(from: .clock, to: .cpu, wraps: true))
+  #expect(advancer.currentIndex == 0)
+}
+
 @Test func rotateAdvancerResetsOnLayoutTransitions() {
   var advancer = RotateAdvancer()
   _ = advancer.tick(order: nine, unavailable: [], bands: [.cpu: .high], now: 0, frozen: false)

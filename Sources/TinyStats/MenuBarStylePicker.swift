@@ -402,7 +402,9 @@ import TinyStatsCore
       return
     }
     let leading = identity.convert(identity.bounds, to: self).maxX + 8
-    let trailing = size.convert(size.bounds, to: self).minX - 8
+    // A hidden/detached size popup has no meaningful layout frame; keep the tool inline
+    // against the header's trailing edge instead of computing a second-row fallback.
+    let trailing = size.isHidden ? bounds.width - 12 : size.convert(size.bounds, to: self).minX - 8
     let width = min(tool.fittingSize.width, max(0, bounds.width - 24))
     let inline = width <= trailing - leading
     let height = min(PreferencesController.menuBarToolsHeightBudget, tool.fittingSize.height)

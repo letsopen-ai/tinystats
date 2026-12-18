@@ -82,6 +82,10 @@ import Testing
   #expect(!sensor.isHiddenOrHasHiddenAncestor)
   let power = try #require(controller.powerVisibility)
   #expect(!power.isHiddenOrHasHiddenAncestor)
+  // When Settings opens already in Intelligent, the Sensors tool header stays inline.
+  let sensorHeader = try #require(sensor.superview as? MenuBarStyleHeader)
+  #expect(sensorHeader.bounds.height <= 38.5, "opened header height \(sensorHeader.bounds.height)")
+  #expect(sensorHeader.bounds.contains(sensor.frame))
   // Standard live preview still carries the saved styles for when they are restored.
   #expect(preview.renderers.flatMap(\.readouts).map(\.style).contains(.ring))
 

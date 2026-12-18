@@ -76,6 +76,9 @@ import TinyStatsCore
     }
   }
   var hovered = false
+  /// Test-only switch to advance rotation/scroll state without precomputing cut frames;
+  /// production always animates cuts (unless Reduce Motion is enabled).
+  var animatesCuts = true
   /// Test-only override so Increase Contrast rendering can be snapshot without changing
   /// the host's system accessibility settings; production always reads the OS setting.
   var increaseContrastOverride: Bool? {
@@ -92,38 +95,51 @@ import TinyStatsCore
     Set(readouts.filter { !$0.hasReading }.compactMap(\.module))
   }
 
+  /// Index of the readout currently shown on screen. Duplicate modules (multiple
+  /// configured custom clock entries) stay distinct through `currentIndex`.
+  private var currentReadoutIndex: Int? {
+    if let index = advancer.currentIndex, readouts.indices.contains(index),
+      order.indices.contains(index), let current = advancer.current, order[index] == current
+    {
+      return index
+    }
+    if let showing = advancer.current,
+      let index = readouts.firstIndex(where: { $0.module == showing })
+    {
+      return index
+    }
+    if let available = readouts.firstIndex(where: { $0.hasReading }) { return available }
+    return readouts.indices.first
+  }
+
   /// Module currently shown on screen (including a mid-dwell missing reading); falls
   /// back to the first available enabled readout, then the first enabled module.
   private var currentModule: Module? {
-    if let showing = advancer.current, order.contains(showing) { return showing }
-    if let available = order.first(where: { module in
-      readouts.contains { $0.module == module && $0.hasReading }
-    }) {
-      return available
-    }
-    return order.first
+    currentItem?.module ?? order.first
   }
 
   /// The module a click, keyboard or VoiceOver activation targets. A hidden current
   /// module falls back to the first available enabled readout (or the first enabled
   /// module) and an unavailable current module falls back the same safe way.
   var routedModule: Module {
-    if let showing = advancer.current, order.contains(showing),
-      let item = readouts.first(where: { $0.module == showing }), item.hasReading
+    if let index = currentReadoutIndex, readouts.indices.contains(index),
+      readouts[index].hasReading, let module = readouts[index].module
     {
-      return showing
+      return module
     }
-    if let available = order.first(where: { module in
-      readouts.contains { $0.module == module && $0.hasReading }
-    }) {
-      return available
+    if let module = readouts.first(where: { $0.hasReading })?.module {
+      return module
     }
-    return order.first ?? .overview
+    return currentItem?.module ?? order.first ?? .overview
   }
 
   private var currentItem: MenuBarReadout? {
-    guard let current = currentModule else { return nil }
-    return readouts.first { $0.module == current }
+    guard let index = currentReadoutIndex, readouts.indices.contains(index) else { return nil }
+    return readouts[index]
+  }
+
+  private var availableReadoutIndices: [Int] {
+    readouts.indices.filter { readouts[$0].hasReading }
   }
 
   /// One sampler tick. `clockOnly` deliveries refresh the Time text without advancing.
@@ -139,10 +155,10 @@ import TinyStatsCore
       needsDisplay = true
       return
     }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if !animatesCuts || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
       needsDisplay = true
     } else {
-      playCut(cut)
+      playCut(cut, fromIndex: advancer.previousIndex, toIndex: advancer.currentIndex)
     }
   }
 
@@ -158,18 +174,20 @@ import TinyStatsCore
       let direction = scrollGate.step(
         deltaY: deltaY, precise: precise, phase: phase, momentum: momentum, timestamp: timestamp)
     else { return false }
+    let beforeModule = advancer.current
+    let beforeIndex = advancer.currentIndex
     if let cut = advancer.manualStep(
       order: order, unavailable: unavailable, direction: direction, now: now)
     {
-      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      if !animatesCuts || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         needsDisplay = true
       } else {
-        playCut(cut)
+        playCut(cut, fromIndex: advancer.previousIndex, toIndex: advancer.currentIndex)
       }
       return true
     }
     needsDisplay = true
-    return false
+    return advancer.current != beforeModule || advancer.currentIndex != beforeIndex
   }
 
   /// Resets rotation, scroll accumulation and any running cut when entering or leaving
@@ -312,38 +330,52 @@ import TinyStatsCore
 
   // MARK: - Accessibility
 
-  /// The item's accessibility label: the readout on screen with its value and rotation
-  /// position, plus every elevated readout's band word, high first.
+  /// The item's accessibility label: the readout on screen with its label/value and
+  /// rotation position, plus every elevated readout's band word, high first.
   func spokenSummary() -> String {
-    let unavailable = self.unavailable
-    let cycle = order.filter { !unavailable.contains($0) }
-    guard let current = currentModule else { return "System overview" }
-    if current == .overview { return "System overview" }
-    guard let item = readouts.first(where: { $0.module == current }) else {
-      return current.title
+    guard let index = currentReadoutIndex, readouts.indices.contains(index) else {
+      return "System overview"
     }
-    let position = (cycle.firstIndex(of: current) ?? 0) + 1
+    let item = readouts[index]
+    guard let module = item.module, module != .overview else { return "System overview" }
+    let available = availableReadoutIndices
+    let position = (available.firstIndex(of: index) ?? 0) + 1
     let value = Self.spokenValue(displayedValue(item))
-    var summary = "\(current.title) \(value), \(position) of \(max(1, cycle.count))"
-    let elevated = cycle.filter { (bands[$0] ?? .none).isElevated }
-      .sorted {
-        let left = bands[$0] ?? .none
-        let right = bands[$1] ?? .none
-        if left != right { return left > right }
-        return order.firstIndex(of: $0)! < order.firstIndex(of: $1)!
-      }
+    let title = Self.spokenTitle(for: item, allReadouts: readouts)
+    var summary = "\(title) \(value), \(position) of \(max(1, available.count))"
+    let elevated = available.filter {
+      (bands[readouts[$0].module ?? .overview] ?? .none).isElevated
+    }.sorted {
+      let left = bands[readouts[$0].module ?? .overview] ?? .none
+      let right = bands[readouts[$1].module ?? .overview] ?? .none
+      if left != right { return left > right }
+      return $0 < $1
+    }
     if !elevated.isEmpty {
-      let attention = elevated.map { module -> String in
+      let attention = elevated.map { index -> String in
+        let item = readouts[index]
+        let module = item.module ?? .overview
         let band = bands[module] ?? .none
-        let value = readouts.first { $0.module == module }.map { displayedValue($0) }
         let words = Self.bandWords(module, band)
-        return
-          value.map { "\(module.title) \(words), \(Self.spokenValue($0))" }
-          ?? "\(module.title) \(words)"
+        return "\(module.title) \(words), \(Self.spokenValue(displayedValue(item)))"
       }.joined(separator: "; ")
       summary += ". Attention: \(attention)."
     }
     return summary
+  }
+
+  /// Multi-entry custom clocks share Module.clock; name each entry in the spoken
+  /// summary so VoiceOver callers can distinguish every rotation turn.
+  private static func spokenTitle(for item: MenuBarReadout, allReadouts: [MenuBarReadout])
+    -> String
+  {
+    let module = item.module ?? .overview
+    if module == .clock, allReadouts.filter({ $0.module == .clock }).count > 1,
+      !item.label.isEmpty
+    {
+      return "Time \(item.label)"
+    }
+    return module.title
   }
 
   /// The value the Intelligent face shows (Battery ignores saved formats and speaks the
@@ -502,19 +534,20 @@ import TinyStatsCore
     if paused { drawPauseMarker(palette: palette) }
     guard bounds.width > leadingX + CGFloat(RotateSlotMetrics.railReserve),
       bounds.height > 0,
-      let current = currentModule,
-      let item = readouts.first(where: { $0.module == current })
+      let index = currentReadoutIndex, readouts.indices.contains(index),
+      let current = readouts[index].module
     else { return }
-    let plan = currentPlan(for: current)
+    let item = readouts[index]
+    let plan = currentPlan(for: current, at: index)
     drawRail(plan, in: bounds, leadingX: leadingX, ink: ink)
     drawFace(
       item, in: faceRect(in: bounds), ink: ink, palette: palette, alpha: 1)
   }
 
-  private func currentPlan(for current: Module) -> RotateSlotPlan {
+  private func currentPlan(for current: Module, at index: Int? = nil) -> RotateSlotPlan {
     RotateSlotPlan.plan(
       order: order, unavailable: unavailable, current: current, bands: bands,
-      increaseContrast: increaseContrast)
+      increaseContrast: increaseContrast, currentIndex: index)
   }
 
   /// Draws one full-height face within `rect` (the reserved face column). `alpha` fades
@@ -887,6 +920,32 @@ import TinyStatsCore
       alignment: .right)
   }
 
+  /// Shared thermometer outline geometry (tube with round cap + full bulb). The bulb arc
+  /// sweeps clockwise from the right tube joint around the bottom to the left joint so the
+  /// fill clip covers the whole bulb and the cap closes over the top without a notch.
+  static func thermometerPath(in rect: NSRect) -> NSBezierPath {
+    let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
+    let halfWidth: CGFloat = 1.35
+    let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
+    let top = rect.maxY - 0.5
+    let jointOffset = sqrt(max(0, bulbRadius * bulbRadius - halfWidth * halfWidth))
+    let jointY = bulbCenter.y + jointOffset
+    let rightAngle = atan2(jointOffset, halfWidth) * 180 / .pi
+    let leftAngle = 180 - rightAngle
+    let path = NSBezierPath()
+    path.move(to: .init(x: bulbCenter.x - halfWidth, y: jointY))
+    path.line(to: .init(x: bulbCenter.x - halfWidth, y: top - halfWidth))
+    path.appendArc(
+      withCenter: .init(x: bulbCenter.x, y: top - halfWidth), radius: halfWidth, startAngle: 180,
+      endAngle: 0, clockwise: true)
+    path.line(to: .init(x: bulbCenter.x + halfWidth, y: jointY))
+    path.appendArc(
+      withCenter: bulbCenter, radius: bulbRadius, startAngle: rightAngle, endAngle: leftAngle,
+      clockwise: true)
+    path.close()
+    return path
+  }
+
   private func drawThermometer(
     _ progress: Double?, in rect: NSRect, fill: NSColor, outline: NSColor,
     palette: MenuBarPalette
@@ -894,18 +953,7 @@ import TinyStatsCore
     let bulbRadius: CGFloat = min(rect.width / 2, 3.2)
     let halfWidth: CGFloat = 1.35
     let bulbCenter = NSPoint(x: rect.midX, y: rect.minY + bulbRadius)
-    let top = rect.maxY - 0.5
-    let jointY = bulbCenter.y + sqrt(max(0, bulbRadius * bulbRadius - halfWidth * halfWidth))
-    let path = NSBezierPath()
-    path.move(to: .init(x: bulbCenter.x - halfWidth, y: jointY))
-    path.line(to: .init(x: bulbCenter.x - halfWidth, y: top - halfWidth))
-    path.appendArc(
-      withCenter: .init(x: bulbCenter.x, y: top - halfWidth), radius: halfWidth, startAngle: 180,
-      endAngle: 0, clockwise: false)
-    path.line(to: .init(x: bulbCenter.x + halfWidth, y: jointY))
-    path.appendArc(
-      withCenter: bulbCenter, radius: bulbRadius, startAngle: 60, endAngle: 300, clockwise: false)
-    path.close()
+    let path = Self.thermometerPath(in: rect)
     if let progress, progress.isFinite {
       let fraction = CGFloat(min(1, max(0, progress / 100)))
       if fraction > 0 {
@@ -1015,14 +1063,15 @@ import TinyStatsCore
   static let advanceFrames = 14
   static let wrapFrames = 12
 
-  private func playCut(_ cut: RotateCut) {
+  private func playCut(_ cut: RotateCut, fromIndex: Int? = nil, toIndex: Int? = nil) {
     interruptCut()
     let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
     guard scale > 0, bounds.width > 0, bounds.height > 0 else {
       needsDisplay = true
       return
     }
-    guard let images = renderCutFrames(cut, scale: scale) else {
+    guard let images = renderCutFrames(cut, scale: scale, fromIndex: fromIndex, toIndex: toIndex)
+    else {
       needsDisplay = true
       return
     }
@@ -1040,12 +1089,16 @@ import TinyStatsCore
   }
 
   /// Every frame of a cut, start and end states included; nil if any frame fails.
-  func renderCutFrames(_ cut: RotateCut, scale: CGFloat) -> [CGImage]? {
+  func renderCutFrames(
+    _ cut: RotateCut, scale: CGFloat, fromIndex: Int? = nil, toIndex: Int? = nil
+  ) -> [CGImage]? {
     let frames = cut.wraps ? Self.wrapFrames : Self.advanceFrames
     var images: [CGImage] = []
     for index in 0...frames {
       let progress = Double(index) / Double(frames)
-      if let image = renderCutFrame(cut, progress: progress, scale: scale) {
+      if let image = renderCutFrame(
+        cut, progress: progress, scale: scale, fromIndex: fromIndex, toIndex: toIndex)
+      {
         images.append(image)
       }
     }
@@ -1082,7 +1135,9 @@ import TinyStatsCore
   var isCutting: Bool { cutView != nil }
   var cutCover: RotateCutFrameView? { cutView }
 
-  private func renderCutFrame(_ cut: RotateCut, progress: Double, scale: CGFloat) -> CGImage? {
+  private func renderCutFrame(
+    _ cut: RotateCut, progress: Double, scale: CGFloat, fromIndex: Int?, toIndex: Int?
+  ) -> CGImage? {
     let width = Int((bounds.width * scale).rounded())
     let height = Int((bounds.height * scale).rounded())
     guard width > 0, height > 0,
@@ -1097,16 +1152,27 @@ import TinyStatsCore
     NSGraphicsContext.current = context
     let appearance = effectiveAppearance
     appearance.performAsCurrentDrawingAppearance {
-      drawCut(cut, progress: progress, appearance: appearance)
+      drawCut(
+        cut, progress: progress, appearance: appearance, fromIndex: fromIndex, toIndex: toIndex)
     }
     NSGraphicsContext.current = saved
     return rep.cgImage
   }
 
-  private func drawCut(_ cut: RotateCut, progress t: Double, appearance: NSAppearance) {
+  private func cutReadout(at index: Int?, fallbackModule: Module) -> MenuBarReadout? {
+    if let index, readouts.indices.contains(index), readouts[index].module == fallbackModule {
+      return readouts[index]
+    }
+    return readouts.first { $0.module == fallbackModule }
+  }
+
+  private func drawCut(
+    _ cut: RotateCut, progress t: Double, appearance: NSAppearance, fromIndex: Int?,
+    toIndex: Int?
+  ) {
     guard
-      let fromItem = readouts.first(where: { $0.module == cut.from }),
-      let toItem = readouts.first(where: { $0.module == cut.to })
+      let fromItem = cutReadout(at: fromIndex, fallbackModule: cut.from),
+      let toItem = cutReadout(at: toIndex, fallbackModule: cut.to)
     else { return }
     let palette = MenuBarPalette.resolve(appearance)
     let ink = RotateSlotPalette.resolve(
@@ -1116,10 +1182,10 @@ import TinyStatsCore
     let contrast = increaseContrast
     let planFrom = RotateSlotPlan.plan(
       order: order, unavailable: unavailable, current: cut.from, bands: bands,
-      increaseContrast: contrast)
+      increaseContrast: contrast, currentIndex: fromIndex)
     let planTo = RotateSlotPlan.plan(
       order: order, unavailable: unavailable, current: cut.to, bands: bands,
-      increaseContrast: contrast)
+      increaseContrast: contrast, currentIndex: toIndex)
     let eased = Self.ease(t)
     drawRail(planFrom, in: bounds, leadingX: leadingX, ink: ink, alpha: 1 - eased)
     drawRail(planTo, in: bounds, leadingX: leadingX, ink: ink, alpha: eased)
