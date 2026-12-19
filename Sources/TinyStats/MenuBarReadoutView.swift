@@ -786,7 +786,7 @@ struct MenuBarReadout {
       in: Self.aspectFitSymbolTargetRect(naturalSize: image.size, in: rect, maxSide: size),
       color: color)
   }
-  private func drawHistory(
+  func drawHistory(
     _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor, dashed: Bool = false
   ) {
     let path = NSBezierPath()

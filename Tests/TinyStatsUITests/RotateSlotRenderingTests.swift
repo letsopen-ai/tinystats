@@ -557,7 +557,7 @@ private func inkPixels(_ image: CGImage) -> Int {
   contrast.increaseContrastOverride = true
   let geometry = try #require(smooth.currentFaceGeometry)
   let box = try #require(geometry.trailingBox)
-  let sparkHeight = floor(min(16, max(6, box.height - 8)))
+  let sparkHeight = min(RotateSlotView.historyChartHeight, max(8, box.height - 8))
   let spark = NSRect(
     x: box.minX, y: floor(box.midY - sparkHeight / 2), width: box.width, height: sparkHeight)
   let topStrip = NSRect(x: spark.minX + 2, y: spark.maxY - 4, width: spark.width - 4, height: 2)
@@ -582,10 +582,16 @@ private func inkPixels(_ image: CGImage) -> Int {
   let line = try #require(inkBounds(smoothRep, in: spark, alphaThreshold: 0.5))
   #expect(line.height > 1.5, "sparkline trend ink height \(line.height)")
   #expect(line.minX >= box.minX && line.maxX <= box.maxX + 0.5)
-  // Increase Contrast keeps the chart monochrome but strengthens its context ink.
+  // History-style horizontal chart aspect and an edge-to-edge trend across the track.
+  #expect(spark.width >= 20 && spark.width <= 24, "chart width \(spark.width)")
+  #expect(spark.height >= 12 && spark.height <= 14, "chart height \(spark.height)")
+  #expect(spark.width / spark.height >= 1.5, "chart aspect \(spark.width / spark.height)")
+  #expect(line.minX <= spark.minX + 2 && line.maxX >= spark.maxX - 2)
+  // Increase Contrast keeps the chart monochrome but strengthens its tinted track/ink.
   let normalTrack = maxAlpha(smoothRep, in: topStrip)
   let contrastTrack = maxAlpha(contrastRep, in: topStrip)
-  #expect(normalTrack > 0 && contrastTrack > normalTrack + 0.02)
+  #expect(normalTrack > 0.08 && normalTrack < 0.18, "History-style track alpha \(normalTrack)")
+  #expect(contrastTrack > normalTrack + 0.02)
 }
 
 @Test @MainActor func intelligentSensorFaceSeparatesTemperatureAndOtherUnits() throws {
@@ -908,7 +914,7 @@ private func inkPixels(_ image: CGImage) -> Int {
   let view = slotView(appearance: .aqua, cuts: 8)
   view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
   let width = view.preferredWidth
-  #expect(width == 105)
+  #expect(width <= 110, "all-nine slot width \(width)")
   let faceX = CGFloat(RotateSlotMetrics.railReserve)
   let faceWidth = width - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
   let faceRect = NSRect(x: faceX, y: 0, width: faceWidth, height: 24)
@@ -988,9 +994,9 @@ private func inkPixels(_ image: CGImage) -> Int {
 @Test @MainActor func intelligentSlotKeepsOneFixedWidthAcrossTheWholeCycle() throws {
   let view = slotView(appearance: .aqua)
   let width = view.preferredWidth
-  // The compact centered layout reaches the <=105 pt target for the all-nine fixture
-  // while keeping the slot fixed.
-  #expect(width <= 105, "all-nine slot width \(width)")
+  // The horizontal History-style chart grows the all-nine slot only within the <=110 pt
+  // target while keeping the slot fixed.
+  #expect(width <= 110, "all-nine slot width \(width)")
   for cut in 1...10 {
     view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
     view.interruptCut()
@@ -1780,7 +1786,7 @@ private func inkPixels(_ image: CGImage) -> Int {
       // The trailing visual starts exactly one tight gap after this face's reserved
       // template width, never at the global right edge.
       #expect(abs(box.minX - (contentMaxX + RotateSlotView.trailingGap)) <= 0.001)
-      #expect(box.width == RotateSlotView.trailingColumnWidth)
+      #expect(box.width == view.trailingVisualWidth(for: readouts[cut]))
       #expect(box.maxX <= faceRect.maxX + 0.5, "\(module.title) trailing overruns face")
       let trailing = try #require(
         inkBounds(rep, in: box.insetBy(dx: -1, dy: 0)),
@@ -1967,9 +1973,10 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
         expectedLabelCenterY = geometry.labelCenterY
         expectedValueCenterY = geometry.valueCenterY
       }
+      let trailingWidth = view.trailingVisualWidth(for: item)
       let clusterWidth =
         RotateSlotView.leadingChromeWidth + geometry.contentWidth
-        + (view.hasTrailingVisual(for: item) ? RotateSlotView.trailingChromeWidth : 0)
+        + (trailingWidth > 0 ? RotateSlotView.trailingGap + trailingWidth : 0)
       let expectedOriginX = faceX + floor((faceWidth - clusterWidth) / 2)
       #expect(geometry.iconBox.minX == expectedOriginX, "\(item.module!) cluster origin")
       #expect(geometry.iconBox.width == RotateSlotView.iconColumnWidth)
@@ -1980,7 +1987,7 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
       #expect((geometry.trailingBox != nil) == view.hasTrailingVisual(for: item))
       if let box = geometry.trailingBox {
         #expect(box.minX == geometry.contentMaxX + RotateSlotView.trailingGap)
-        #expect(box.width == RotateSlotView.trailingColumnWidth)
+        #expect(box.width == trailingWidth)
         #expect(box.height == CGFloat(height))
         #expect(box.maxX <= faceX + faceWidth + 0.5)
       }

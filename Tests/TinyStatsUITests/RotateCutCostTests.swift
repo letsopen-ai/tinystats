@@ -5,8 +5,8 @@ import Testing
 @testable import TinyStatsCore
 
 private let timedCuts = 20
-/// Upper bound for one cut's frame set at 3×. The centered per-face trailing layout
-/// narrows the fixed slot to 105 pt with nine readouts, so advance cuts measure 1,382,400
+/// Upper bound for one cut's frame set at 3×. Horizontal History-style per-face charts
+/// set the fixed slot to 110 pt with nine readouts, so advance cuts measure 1,451,520
 /// bytes; 1.5 MiB keeps bounded frame memory enforced with headroom for padding/fonts.
 private let frameSetByteBudget = 1_572_864  // 1.5 MiB
 

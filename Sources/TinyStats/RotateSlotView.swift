@@ -318,28 +318,30 @@ struct RotateNetworkColumns: Equatable {
   static let iconGap: CGFloat = 4
   static let leadingChromeWidth: CGFloat = iconColumnWidth + iconGap
   static let trailingColumnWidth: CGFloat = 15
+  static let historyChartWidth: CGFloat = 21
+  static let historyChartHeight: CGFloat = 12
   static let trailingGap: CGFloat = 2
-  static let trailingChromeWidth: CGFloat = trailingGap + trailingColumnWidth
   static let networkArrowGap: CGFloat = 1
   static let networkNumberUnitGap: CGFloat = 1
   static let valueUnitGap: CGFloat = 1
   static let batteryReserveWidth: CGFloat = 48
 
   static func faceGeometry(
-    in rect: NSRect, contentWidth: CGFloat, hasTrailingVisual: Bool
+    in rect: NSRect, contentWidth: CGFloat, trailingWidth: CGFloat
   ) -> RotateFaceGeometry {
     // Center each face's compact cluster inside the fixed face area, keeping the rail
     // fixed. The floor keeps the cluster origin on a whole point for crisp 1×/2×/3× text;
     // the two margins then differ by at most one point.
+    let hasTrailing = trailingWidth > 0
     let clusterWidth =
-      leadingChromeWidth + contentWidth + (hasTrailingVisual ? trailingChromeWidth : 0)
+      leadingChromeWidth + contentWidth + (hasTrailing ? trailingGap + trailingWidth : 0)
     let clusterOriginX = rect.minX + floor((rect.width - clusterWidth) / 2)
     let contentOriginX = clusterOriginX + leadingChromeWidth
     let trailingBox: NSRect? =
-      hasTrailingVisual
+      hasTrailing
       ? .init(
         x: contentOriginX + contentWidth + trailingGap, y: rect.minY,
-        width: trailingColumnWidth, height: rect.height)
+        width: trailingWidth, height: rect.height)
       : nil
     return RotateFaceGeometry(
       iconBox: .init(
@@ -617,6 +619,16 @@ struct RotateNetworkColumns: Equatable {
     }
   }
 
+  /// Trend-chart faces use a horizontal History-style chart well; ring, bar and dial
+  /// faces keep the compact 15 pt column.
+  func trailingVisualWidth(for item: MenuBarReadout) -> CGFloat {
+    guard hasTrailingVisual(for: item), let module = item.module else { return 0 }
+    switch module {
+    case .cpu, .gpu, .network, .sensors: return Self.historyChartWidth
+    default: return Self.trailingColumnWidth
+    }
+  }
+
   /// Layout content width used to center and place a face. Trailing-visual faces stay on
   /// their reserved template so digits never jiggle; no-trailing faces (Weather, custom
   /// clocks, Overview) center their actual visible label/value cluster instead.
@@ -650,14 +662,15 @@ struct RotateNetworkColumns: Equatable {
   func faceGeometry(for item: MenuBarReadout, in rect: NSRect) -> RotateFaceGeometry {
     Self.faceGeometry(
       in: rect, contentWidth: layoutContentWidth(for: item),
-      hasTrailingVisual: hasTrailingVisual(for: item))
+      trailingWidth: trailingVisualWidth(for: item))
   }
 
   func reservedFaceWidth(for item: MenuBarReadout) -> CGFloat {
     guard let module = item.module else { return Self.minimumFaceWidth }
     if module == .battery { return Self.batteryReserveWidth }
-    let trailing = hasTrailingVisual(for: item) ? Self.trailingChromeWidth : 0
-    return ceil(Self.leadingChromeWidth + contentReserveWidth(for: item) + trailing)
+    let trailing = trailingVisualWidth(for: item)
+    let trailingReserve = trailing > 0 ? Self.trailingGap + trailing : 0
+    return ceil(Self.leadingChromeWidth + contentReserveWidth(for: item) + trailingReserve)
   }
 
   override var segments: [MenuBarClickRouter.Segment] {
@@ -943,7 +956,7 @@ struct RotateNetworkColumns: Equatable {
   // MARK: - Faces
 
   private func sparkRect(in box: NSRect) -> NSRect {
-    let height = floor(min(16, max(6, box.height - 8)))
+    let height = min(Self.historyChartHeight, max(8, box.height - 8))
     return NSRect(
       x: box.minX, y: floor(box.midY - height / 2), width: box.width, height: height)
   }
@@ -994,19 +1007,19 @@ struct RotateNetworkColumns: Equatable {
       showUnavailable: true)
   }
 
-  private func drawSparklineTrack(in rect: NSRect, ink: RotateSlotPalette) {
-    let track = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
-    ink.ink.withAlphaComponent(ink.increaseContrast ? 0.20 : 0.11).setFill()
-    track.fill()
-  }
-
   private func drawSparkline(
     _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor,
     ink: RotateSlotPalette, palette: MenuBarPalette, dashed: Bool,
     showUnavailable: Bool = false, drawsTrack: Bool = true
   ) {
     guard rect.width > 0, rect.height > 0 else { return }
-    if drawsTrack { drawSparklineTrack(in: rect, ink: ink) }
+    // Mirror the standalone History graph style: rounded tinted track at low alpha,
+    // an optional signed-domain zero hairline, and the trend drawn edge-to-edge with the
+    // shared history stroke/dash treatment.
+    if drawsTrack {
+      color.withAlphaComponent(ink.increaseContrast ? 0.20 : 0.12).setFill()
+      NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2).fill()
+    }
     guard values.contains(where: { $0?.isFinite == true }) else {
       if showUnavailable {
         drawCenteredText(
@@ -1015,33 +1028,14 @@ struct RotateNetworkColumns: Equatable {
       }
       return
     }
-    let plot = rect.insetBy(dx: 1.25, dy: 1.25)
-    guard plot.width > 0, plot.height > 0 else { return }
-    // Subtle hairline baseline at zero so the mini chart reads as a chart.
-    if let zero = domain.fraction(0) {
-      let baselineY = plot.minY + plot.height * CGFloat(zero)
-      ink.ink.withAlphaComponent(ink.increaseContrast ? 0.5 : 0.3).setFill()
-      NSRect(x: plot.minX, y: baselineY, width: plot.width, height: 0.5).fill()
+    if domain.lower < 0, let zero = domain.fraction(0) {
+      color.withAlphaComponent(ink.increaseContrast ? 0.55 : 0.35).setFill()
+      NSRect(
+        x: rect.minX, y: rect.minY + rect.height * CGFloat(zero), width: rect.width, height: 0.5
+      )
+      .fill()
     }
-    let path = NSBezierPath()
-    var continuing = false
-    for (index, value) in values.enumerated() {
-      guard let fraction = domain.fraction(value) else {
-        continuing = false
-        continue
-      }
-      let point = NSPoint(
-        x: plot.minX + plot.width * CGFloat(index) / CGFloat(max(1, values.count - 1)),
-        y: plot.minY + plot.height * CGFloat(fraction))
-      if continuing { path.line(to: point) } else { path.move(to: point) }
-      continuing = true
-    }
-    color.setStroke()
-    if dashed { path.setLineDash([2, 1.5], count: 2, phase: 0) }
-    path.lineWidth = max(1.05, typography.historyStroke)
-    path.lineJoinStyle = .round
-    path.lineCapStyle = .round
-    path.stroke()
+    drawHistory(values, in: rect, domain: domain, color: color, dashed: dashed)
   }
 
   private func drawMemoryFace(

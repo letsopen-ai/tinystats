@@ -575,7 +575,7 @@ public enum RotateSlotMetrics: Sendable {
   /// Slim leading rail reserve (dot centres plus breathing room before the face).
   public static let railReserve: Double = 7
   public static let railCenterX: Double = 3
-  public static let trailingPadding: Double = 4
+  public static let trailingPadding: Double = 3
   /// Diameter by rotation distance 1...4.
   public static let diameters = [2.2, 2.0, 1.8, 1.6]
   /// An elevated waiting dot never drops below 2.0 pt.
