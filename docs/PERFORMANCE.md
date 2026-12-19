@@ -93,40 +93,40 @@ An Intelligent cut renders its whole frame set synchronously on the main actor b
 
 ### Measured (synthetic, offscreen, debug test build)
 
-Apple M4 (arm64), macOS 27.2.1 (26B131), Xcode 27.1, 2026-12-18. One filtered run (`swift test --build-system native --filter RotateCutCost`) with 1 warm-up and 20 timed cuts per row. The shared icon/text/trailing grid widens the fixed Intelligent slot to 119–122 pt (up to 366×72 px at 3×); the 3× frame-set budget is 1.75 MiB. p95 is the nearest-rank value. Frame-set bytes are the sum of `bytesPerRow × height` over a cut's frames.
+Apple M4 (arm64), macOS 27.2.1 (26B131), Xcode 27.1, 2026-12-19. One filtered run (`swift test --build-system native --filter RotateCutCost`) with 1 warm-up and 20 timed cuts per row. The per-face trailing layout narrows the fixed Intelligent slot to 108 pt in both fixtures (324×72 px at 3×); the 3× frame-set budget is 1.5 MiB. p95 is the nearest-rank value. Frame-set bytes are the sum of `bytesPerRow × height` over a cut's frames. Template widths are measured once per readout/weight change and reused by every cut frame.
 
 | Scale | Readouts | Cut | Appearance | Frames | Pixels | Median ms/cut | p95 ms/cut | Median ms/frame | Frame-set bytes |
 | ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | 5 | advance | aqua | 15 | 119×24 | 3.14 | 3.67 | 0.210 | 172800 |
-| 1 | 5 | advance | darkAqua | 15 | 119×24 | 3.50 | 3.64 | 0.234 | 172800 |
-| 1 | 5 | wrap | aqua | 13 | 119×24 | 2.67 | 2.82 | 0.206 | 149760 |
-| 1 | 5 | wrap | darkAqua | 13 | 119×24 | 3.04 | 3.19 | 0.234 | 149760 |
-| 1 | 9 | advance | aqua | 15 | 122×24 | 5.77 | 5.93 | 0.385 | 184320 |
-| 1 | 9 | advance | darkAqua | 15 | 122×24 | 6.09 | 6.35 | 0.406 | 184320 |
-| 1 | 9 | wrap | aqua | 13 | 122×24 | 4.71 | 5.34 | 0.363 | 159744 |
-| 1 | 9 | wrap | darkAqua | 13 | 122×24 | 5.04 | 5.26 | 0.388 | 159744 |
-| 2 | 5 | advance | aqua | 15 | 238×48 | 3.95 | 4.11 | 0.263 | 691200 |
-| 2 | 5 | advance | darkAqua | 15 | 238×48 | 5.13 | 5.36 | 0.342 | 691200 |
-| 2 | 5 | wrap | aqua | 13 | 238×48 | 3.55 | 5.03 | 0.273 | 599040 |
-| 2 | 5 | wrap | darkAqua | 13 | 238×48 | 4.72 | 4.95 | 0.363 | 599040 |
-| 2 | 9 | advance | aqua | 15 | 244×48 | 6.76 | 7.68 | 0.450 | 714240 |
-| 2 | 9 | advance | darkAqua | 15 | 244×48 | 8.45 | 8.89 | 0.563 | 714240 |
-| 2 | 9 | wrap | aqua | 13 | 244×48 | 5.39 | 5.52 | 0.415 | 619008 |
-| 2 | 9 | wrap | darkAqua | 13 | 244×48 | 6.48 | 6.63 | 0.498 | 619008 |
-| 3 | 5 | advance | aqua | 15 | 357×72 | 5.46 | 6.11 | 0.364 | 1555200 |
-| 3 | 5 | advance | darkAqua | 15 | 357×72 | 7.17 | 7.29 | 0.478 | 1555200 |
-| 3 | 5 | wrap | aqua | 13 | 357×72 | 4.57 | 4.75 | 0.352 | 1347840 |
-| 3 | 5 | wrap | darkAqua | 13 | 357×72 | 6.43 | 6.58 | 0.495 | 1347840 |
-| 3 | 9 | advance | aqua | 15 | 366×72 | 8.35 | 9.13 | 0.557 | 1589760 |
-| 3 | 9 | advance | darkAqua | 15 | 366×72 | 10.80 | 11.23 | 0.720 | 1589760 |
-| 3 | 9 | wrap | aqua | 13 | 366×72 | 6.49 | 6.67 | 0.499 | 1377792 |
-| 3 | 9 | wrap | darkAqua | 13 | 366×72 | 8.27 | 8.79 | 0.636 | 1377792 |
+| 1 | 5 | advance | aqua | 15 | 108×24 | 2.65 | 2.83 | 0.177 | 161280 |
+| 1 | 5 | advance | darkAqua | 15 | 108×24 | 2.94 | 3.02 | 0.196 | 161280 |
+| 1 | 5 | wrap | aqua | 13 | 108×24 | 3.52 | 3.59 | 0.271 | 139776 |
+| 1 | 5 | wrap | darkAqua | 13 | 108×24 | 4.18 | 4.23 | 0.321 | 139776 |
+| 1 | 9 | advance | aqua | 15 | 108×24 | 3.99 | 4.09 | 0.266 | 161280 |
+| 1 | 9 | advance | darkAqua | 15 | 108×24 | 4.71 | 4.83 | 0.314 | 161280 |
+| 1 | 9 | wrap | aqua | 13 | 108×24 | 2.27 | 2.36 | 0.174 | 139776 |
+| 1 | 9 | wrap | darkAqua | 13 | 108×24 | 2.59 | 2.73 | 0.199 | 139776 |
+| 2 | 5 | advance | aqua | 15 | 216×48 | 3.41 | 3.55 | 0.228 | 622080 |
+| 2 | 5 | advance | darkAqua | 15 | 216×48 | 4.46 | 4.84 | 0.297 | 622080 |
+| 2 | 5 | wrap | aqua | 13 | 216×48 | 4.25 | 4.39 | 0.327 | 539136 |
+| 2 | 5 | wrap | darkAqua | 13 | 216×48 | 5.55 | 5.79 | 0.427 | 539136 |
+| 2 | 9 | advance | aqua | 15 | 216×48 | 4.94 | 5.05 | 0.329 | 622080 |
+| 2 | 9 | advance | darkAqua | 15 | 216×48 | 6.93 | 7.63 | 0.462 | 622080 |
+| 2 | 9 | wrap | aqua | 13 | 216×48 | 2.98 | 3.10 | 0.229 | 539136 |
+| 2 | 9 | wrap | darkAqua | 13 | 216×48 | 4.11 | 4.41 | 0.316 | 539136 |
+| 3 | 5 | advance | aqua | 15 | 324×72 | 4.58 | 4.79 | 0.305 | 1416960 |
+| 3 | 5 | advance | darkAqua | 15 | 324×72 | 6.58 | 6.92 | 0.439 | 1416960 |
+| 3 | 5 | wrap | aqua | 13 | 324×72 | 5.33 | 6.08 | 0.410 | 1228032 |
+| 3 | 5 | wrap | darkAqua | 13 | 324×72 | 7.81 | 8.24 | 0.600 | 1228032 |
+| 3 | 9 | advance | aqua | 15 | 324×72 | 6.09 | 6.41 | 0.406 | 1416960 |
+| 3 | 9 | advance | darkAqua | 15 | 324×72 | 9.49 | 10.32 | 0.632 | 1416960 |
+| 3 | 9 | wrap | aqua | 13 | 324×72 | 3.83 | 3.96 | 0.295 | 1228032 |
+| 3 | 9 | wrap | darkAqua | 13 | 324×72 | 5.77 | 6.04 | 0.444 | 1228032 |
 
 ### Budgets enforced by tests
 
 - 15 frames for an advance cut and 13 for a wrap.
 - Every frame's pixel size is the slot's bounds × scale.
-- A frame set is at most 1.75 MiB (1,835,008 bytes) at 3×. The shared grid widens advance cuts to 1,589,760 bytes with nine readouts (1,555,200 with five); the earlier 1.25 MiB budget covered the narrower custom-glyph faces.
+- A frame set is at most 1.5 MiB (1,572,864 bytes) at 3×. Tight per-face trailing visuals narrow advance cuts to 1,416,960 bytes with five or nine readouts (wrap 1,228,032); the earlier 1.75 MiB budget covered the wider right-edge-anchored layout.
 - p95 below 50 ms per cut. This is a loose ceiling for catching large regressions, not a performance target.
 - Interrupting a cut releases its cover view.
 

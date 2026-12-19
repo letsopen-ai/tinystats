@@ -5,10 +5,10 @@ import Testing
 @testable import TinyStatsCore
 
 private let timedCuts = 20
-/// Upper bound for one cut's frame set at 3×. The approved shared icon/text/trailing grid
-/// widens the fixed slot (up to 122 pt with nine readouts), raising advance cuts to
-/// 1,589,760 bytes measured; 1.75 MiB keeps bounded frame memory enforced.
-private let frameSetByteBudget = 1_835_008  // 1.75 MiB
+/// Upper bound for one cut's frame set at 3×. The tight per-face trailing layout narrows
+/// the fixed slot to 108 pt with nine readouts, so advance cuts measure 1,416,960 bytes;
+/// 1.5 MiB keeps bounded frame memory enforced with headroom for font-metric variation.
+private let frameSetByteBudget = 1_572_864  // 1.5 MiB
 
 private func milliseconds(_ duration: Duration) -> Double {
   let parts = duration.components

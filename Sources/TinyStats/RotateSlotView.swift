@@ -54,18 +54,24 @@ import TinyStatsCore
   }
 }
 
-/// Shared geometry for every Intelligent text face: one leading icon column, one
-/// left-aligned two-line text column at a single x origin, and one trailing data-visual
-/// column anchored to the same right edge. Every face and height uses the same row
-/// centers and baseline calculation.
+/// Shared geometry for every Intelligent text face: one leading icon column and one
+/// left-aligned two-line text column at a single x origin, plus an optional per-face
+/// trailing data-visual column placed immediately after that face's reserved content
+/// template width. Every face and height uses the same row centers and baseline
+/// calculation; faces that draw no trailing visual reserve no trailing gap or width.
 struct RotateFaceGeometry: Equatable {
   let iconBox: NSRect
   let contentOriginX: CGFloat
-  let trailingBox: NSRect
+  /// Worst-case reserved text width for this face, independent of the current value.
+  let contentReserveWidth: CGFloat
+  /// Tight trailing data-visual box immediately after the reserved content block, or nil
+  /// for faces without a trailing visual (Weather, custom clocks, Overview, Battery).
+  let trailingBox: NSRect?
   let labelCenterY: CGFloat
   let valueCenterY: CGFloat
 
-  var trailingRightEdge: CGFloat { trailingBox.maxX }
+  var contentMaxX: CGFloat { contentOriginX + contentReserveWidth }
+  var trailingRightEdge: CGFloat? { trailingBox?.maxX }
 
   static func lineHeight(for font: NSFont) -> CGFloat {
     ceil(font.ascender - font.descender + font.leading)
@@ -75,6 +81,14 @@ struct RotateFaceGeometry: Equatable {
   /// shared row center. Shared by every face so labels and values share baselines.
   static func originY(centerY: CGFloat, font: NSFont) -> CGFloat {
     floor(centerY - lineHeight(for: font) / 2)
+  }
+
+  /// Baseline-aligned origin for a smaller unit beside a numeric value, preserving the
+  /// larger number font's shared row origin.
+  static func unitOriginY(
+    numberOriginY: CGFloat, numberFont: NSFont, unitFont: NSFont
+  ) -> CGFloat {
+    numberOriginY - numberFont.descender + unitFont.descender
   }
 
   func labelOriginY(for font: NSFont) -> CGFloat {
@@ -92,6 +106,32 @@ struct RotateFaceGeometry: Equatable {
   }
 }
 
+/// Splits an existing formatted menu-bar rate (for example `↑ 512 B/s`,
+/// `↓ 2.0 KB/s`, `↑ >999 EB/s` or `↑ —`) into its direction arrow, numeric field and
+/// optional unit without changing the displayed text.
+struct RotateNetworkRateParts: Equatable {
+  let arrow: String?
+  let number: String
+  let unit: String?
+}
+
+/// Splits a formatted numeric value (for example `9999 RPM`, `52°`, `-12°F` or `6.8W`)
+/// into its numeric portion and optional unit. Non-numeric and missing values pass
+/// through unchanged with no unit.
+struct RotateValueParts: Equatable {
+  let number: String
+  let unit: String?
+}
+
+/// Fixed column geometry for one Intelligent Network face. Both rate rows share the
+/// arrow x, number right edge and unit start x.
+struct RotateNetworkColumns: Equatable {
+  let arrowX: CGFloat
+  let numberRightEdge: CGFloat
+  let unitStartX: CGFloat
+  let fieldWidth: CGFloat
+}
+
 /// The Intelligent layout's single slot: a slim vertical position rail at the leading
 /// edge and one full-height, purpose-built face for the current metric. The slot width
 /// is reserved from every enabled readout's templates and never changes between readouts;
@@ -100,6 +140,17 @@ struct RotateFaceGeometry: Equatable {
 /// back to an instant redraw under Reduce Motion.
 @MainActor final class RotateSlotView: MenuBarReadoutView {
   private var advancer = RotateAdvancer()
+  /// Per-readout template widths are measured once per readouts/weight change, not on
+  /// every cut frame (font measurement is comparatively expensive in immediate-mode cuts).
+  private var contentReserveCache: [String: CGFloat] = [:]
+
+  override var readouts: [MenuBarReadout] {
+    didSet { contentReserveCache.removeAll(keepingCapacity: true) }
+  }
+
+  override var weight: MenuBarWeight {
+    didSet { contentReserveCache.removeAll(keepingCapacity: true) }
+  }
   private var scrollGate = RotateScrollGate()
   /// Bands per module, evaluated by the owner on each sampler tick.
   var bands: [Module: RotateBand] = [:] {
@@ -254,32 +305,45 @@ struct RotateFaceGeometry: Equatable {
   // MARK: - Geometry
 
   /// Full-height face column sized from reserved per-module templates, not current
-  /// values, so the item width stays fixed across readouts and changing readings. A
-  /// custom clock's own content can still widen the reserved column.
+  /// values, so the item width stays fixed across readouts and changing readings. Each
+  /// face keeps the shared leading icon/text grid and places its optional trailing visual
+  /// immediately after its own reserved content template; faces with no trailing visual
+  /// reserve no trailing gap or width. A custom clock's own content can still widen the
+  /// reserved column.
   static let minimumFaceWidth: CGFloat = 44
   static let iconColumnWidth: CGFloat = 18
   static let iconSize: CGFloat = 17
   static let iconGap: CGFloat = 4
-  static let trailingColumnWidth: CGFloat = 18
-  static let trailingGap: CGFloat = 4
-  static var gridChromeWidth: CGFloat {
-    iconColumnWidth + iconGap + trailingGap + trailingColumnWidth
-  }
+  static let leadingChromeWidth: CGFloat = iconColumnWidth + iconGap
+  static let trailingColumnWidth: CGFloat = 16
+  static let trailingGap: CGFloat = 3
+  static let trailingChromeWidth: CGFloat = trailingGap + trailingColumnWidth
+  static let networkArrowGap: CGFloat = 1
+  static let networkNumberUnitGap: CGFloat = 1
+  static let valueUnitGap: CGFloat = 1
   static let batteryReserveWidth: CGFloat = 48
 
-  static func faceGeometry(in rect: NSRect) -> RotateFaceGeometry {
-    RotateFaceGeometry(
+  static func faceGeometry(
+    in rect: NSRect, contentReserveWidth: CGFloat, hasTrailingVisual: Bool
+  ) -> RotateFaceGeometry {
+    let contentOriginX = rect.minX + iconColumnWidth + iconGap
+    let trailingBox: NSRect? =
+      hasTrailingVisual
+      ? .init(
+        x: contentOriginX + contentReserveWidth + trailingGap, y: rect.minY,
+        width: trailingColumnWidth, height: rect.height)
+      : nil
+    return RotateFaceGeometry(
       iconBox: .init(x: rect.minX, y: rect.minY, width: iconColumnWidth, height: rect.height),
-      contentOriginX: rect.minX + iconColumnWidth + iconGap,
-      trailingBox: .init(
-        x: rect.maxX - trailingColumnWidth, y: rect.minY, width: trailingColumnWidth,
-        height: rect.height),
+      contentOriginX: contentOriginX,
+      contentReserveWidth: contentReserveWidth,
+      trailingBox: trailingBox,
       labelCenterY: rect.minY + rect.height * 0.75,
       valueCenterY: rect.minY + rect.height * 0.25)
   }
 
   private var faceColumnWidth: CGFloat {
-    max(Self.minimumFaceWidth, ceil(readouts.map(reservedFaceWidth).max() ?? 0))
+    max(Self.minimumFaceWidth, ceil(readouts.map(reservedFaceWidth(for:)).max() ?? 0))
   }
 
   override var preferredWidth: CGFloat {
@@ -303,12 +367,16 @@ struct RotateFaceGeometry: Equatable {
 
   /// Geometry of the face currently on screen (used by alignment regression tests).
   var currentFaceGeometry: RotateFaceGeometry? {
-    guard currentReadoutIndex != nil else { return nil }
-    return Self.faceGeometry(in: faceRect(in: bounds))
+    guard let index = currentReadoutIndex, readouts.indices.contains(index) else { return nil }
+    return faceGeometry(for: readouts[index], in: faceRect(in: bounds))
   }
 
   private var faceValueFont: NSFont { typography.fonts[.standard]! }
   private var faceNetworkFont: NSFont { typography.networkFonts[.standard]! }
+  private var faceNetworkNumberFont: NSFont { typography.rotateNetworkNumberFont }
+  private var faceNetworkUnitFont: NSFont { typography.rotateNetworkUnitFont }
+  private var faceNetworkArrowFont: NSFont { typography.rotateNetworkArrowFont }
+  private var faceValueUnitFont: NSFont { typography.rotateValueUnitFont }
   private var faceSmallFont: NSFont { typography.small }
   private var faceClockFont: NSFont { typography.fonts[.standard]! }
   private var faceBatteryFont: NSFont { typography.batteryCaptionFont }
@@ -317,14 +385,39 @@ struct RotateFaceGeometry: Equatable {
     ceil(size("100%", font: faceValueFont).width)
   }
 
+  /// Width of a compact numeric+unit value using the prominent numeric font and the
+  /// smaller legible unit font, with a tight fixed gap.
+  private func compactValueWidth(_ value: String) -> CGFloat {
+    let parts = Self.splitValue(value)
+    var width = size(parts.number, font: faceValueFont).width
+    if let unit = parts.unit, !unit.isEmpty {
+      width += Self.valueUnitGap + size(unit, font: faceValueUnitFont).width
+    }
+    return width
+  }
+
   private var sensorValueTemplateWidth: CGFloat {
-    max(
-      ceil(size("100°C", font: faceValueFont).width),
-      ceil(size("9999 RPM", font: faceValueFont).width))
+    ["100°C", "100°F", "9999 RPM"].map { ceil(compactValueWidth($0)) }.max() ?? 0
   }
 
   private var networkFieldWidth: CGFloat {
-    ceil(typography.networkStackWidths[.standard]!)
+    ceil(
+      typography.rotateNetworkArrowWidth + Self.networkArrowGap
+        + typography.rotateNetworkNumberWidth + Self.networkNumberUnitGap
+        + typography.rotateNetworkUnitWidth)
+  }
+
+  /// Fixed columns shared by both Network rows: arrow at the content origin, number
+  /// right-aligned in its reserved field, unit left-aligned in its own column after a
+  /// small gap. Units are omitted for the missing `—` state.
+  func networkColumns(in geometry: RotateFaceGeometry) -> RotateNetworkColumns {
+    let arrowX = geometry.contentOriginX
+    let numberRightEdge =
+      arrowX + typography.rotateNetworkArrowWidth + Self.networkArrowGap
+      + typography.rotateNetworkNumberWidth
+    return RotateNetworkColumns(
+      arrowX: arrowX, numberRightEdge: numberRightEdge,
+      unitStartX: numberRightEdge + Self.networkNumberUnitGap, fieldWidth: networkFieldWidth)
   }
 
   private var weatherLabelWidth: CGFloat {
@@ -332,9 +425,7 @@ struct RotateFaceGeometry: Equatable {
   }
 
   private var weatherValueTemplateWidth: CGFloat {
-    max(
-      ceil(size("100°F", font: faceValueFont).width),
-      ceil(size("-12°F", font: faceValueFont).width))
+    ["100°F", "-12°F"].map { ceil(compactValueWidth($0)) }.max() ?? 0
   }
 
   /// Every label the Weather readout can show: status labels plus each
@@ -345,28 +436,86 @@ struct RotateFaceGeometry: Equatable {
     "Rainy",
   ]
 
-  private func reservedFaceWidth(_ item: MenuBarReadout) -> CGFloat {
-    guard let module = item.module else { return Self.minimumFaceWidth }
+  /// Splits an existing formatted rate string into arrow, number and unit. Preserves
+  /// every displayed character and the existing decimal/binary formatting.
+  static func splitNetworkRate(_ raw: String) -> RotateNetworkRateParts {
+    var rest = raw.trimmingCharacters(in: .whitespaces)
+    var arrow: String?
+    if let first = rest.first, first == "↑" || first == "↓" {
+      arrow = String(first)
+      rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces)
+    }
+    guard !rest.isEmpty, rest != "—" else {
+      return RotateNetworkRateParts(arrow: arrow, number: rest, unit: nil)
+    }
+    if let space = rest.lastIndex(of: " ") {
+      let number = String(rest[..<space])
+      let unit = String(rest[rest.index(after: space)...])
+      return RotateNetworkRateParts(
+        arrow: arrow, number: number, unit: unit.isEmpty ? nil : unit)
+    }
+    return RotateNetworkRateParts(arrow: arrow, number: rest, unit: nil)
+  }
+
+  /// Splits a formatted numeric value such as `9999 RPM`, `52°` or `-12°F` into its
+  /// numeric portion and optional unit; missing/non-numeric values pass through whole.
+  static func splitValue(_ raw: String) -> RotateValueParts {
+    guard !raw.isEmpty, raw != "—" else { return RotateValueParts(number: raw, unit: nil) }
+    var index = raw.startIndex
+    if raw[index] == "-" || raw[index] == "+" {
+      index = raw.index(after: index)
+    }
+    var sawDigit = false
+    while index < raw.endIndex, raw[index].isNumber || raw[index] == "." {
+      if raw[index].isNumber { sawDigit = true }
+      index = raw.index(after: index)
+    }
+    guard sawDigit else { return RotateValueParts(number: raw, unit: nil) }
+    let number = String(raw[..<index])
+    let unit = raw[index...].trimmingCharacters(in: .whitespaces)
+    return RotateValueParts(number: number, unit: unit.isEmpty ? nil : unit)
+  }
+
+  private func contentReserveCacheKey(for item: MenuBarReadout) -> String {
+    let clock = item.clock
+    return [
+      item.module?.rawValue ?? "none", clock?.first.text ?? "",
+      clock?.second?.text ?? "",
+    ].joined(separator: "|")
+  }
+
+  /// Per-face worst-case template width, independent of the current reading.
+  func contentReserveWidth(for item: MenuBarReadout) -> CGFloat {
+    guard item.module != nil else { return 0 }
+    let key = contentReserveCacheKey(for: item)
+    if let cached = contentReserveCache[key] { return cached }
+    let width = measureContentReserveWidth(for: item)
+    contentReserveCache[key] = width
+    return width
+  }
+
+  private func measureContentReserveWidth(for item: MenuBarReadout) -> CGFloat {
+    guard let module = item.module else { return 0 }
     let value = valueTemplateWidth
     switch module {
     case .cpu, .gpu:
       let label = max(
         ceil(size("CPU", font: faceSmallFont).width),
         ceil(size("GPU", font: faceSmallFont).width))
-      return Self.gridChromeWidth + max(label, value)
+      return max(label, value)
     case .memory:
-      return Self.gridChromeWidth + max(ceil(size("MEM", font: faceSmallFont).width), value)
+      return max(ceil(size("MEM", font: faceSmallFont).width), value)
     case .disks:
-      return Self.gridChromeWidth + max(ceil(size("SSD", font: faceSmallFont).width), value)
+      return max(ceil(size("SSD", font: faceSmallFont).width), value)
     case .battery:
-      return Self.batteryReserveWidth
+      return 0
     case .network:
-      return Self.gridChromeWidth + networkFieldWidth
+      return networkFieldWidth
     case .sensors:
       let label = ceil(size("SENSOR", font: faceSmallFont).width)
-      return Self.gridChromeWidth + max(label, sensorValueTemplateWidth)
+      return max(label, sensorValueTemplateWidth)
     case .weather:
-      return Self.gridChromeWidth + max(weatherLabelWidth, weatherValueTemplateWidth)
+      return max(weatherLabelWidth, weatherValueTemplateWidth)
     case .clock:
       let defaultWidth = max(
         ceil(size("00:00", font: faceClockFont).width),
@@ -375,15 +524,38 @@ struct RotateFaceGeometry: Equatable {
         let content = max(
           clockWidth(clock.first, font: faceClockFont, stacked: true),
           clock.second.map { clockWidth($0, font: faceClockFont, stacked: true) } ?? 0)
-        return Self.gridChromeWidth + max(defaultWidth, content)
+        return max(defaultWidth, content)
       }
-      return Self.gridChromeWidth + defaultWidth
+      return defaultWidth
     case .overview:
-      return Self.gridChromeWidth
-        + max(
-          ceil(size("TinyStats", font: faceSmallFont).width),
-          ceil(size("—", font: faceValueFont).width))
+      return max(
+        ceil(size("TinyStats", font: faceSmallFont).width),
+        ceil(size("—", font: faceValueFont).width))
     }
+  }
+
+  /// Faces that draw a trailing data visual reserve its tight gap and column; Weather,
+  /// custom clocks, Overview and Battery reserve none.
+  func hasTrailingVisual(for item: MenuBarReadout) -> Bool {
+    guard let module = item.module else { return false }
+    switch module {
+    case .cpu, .gpu, .memory, .disks, .network, .sensors: return true
+    case .clock: return item.clock == nil
+    case .weather, .overview, .battery: return false
+    }
+  }
+
+  func faceGeometry(for item: MenuBarReadout, in rect: NSRect) -> RotateFaceGeometry {
+    Self.faceGeometry(
+      in: rect, contentReserveWidth: contentReserveWidth(for: item),
+      hasTrailingVisual: hasTrailingVisual(for: item))
+  }
+
+  func reservedFaceWidth(for item: MenuBarReadout) -> CGFloat {
+    guard let module = item.module else { return Self.minimumFaceWidth }
+    if module == .battery { return Self.batteryReserveWidth }
+    let trailing = hasTrailingVisual(for: item) ? Self.trailingChromeWidth : 0
+    return ceil(Self.leadingChromeWidth + contentReserveWidth(for: item) + trailing)
   }
 
   override var segments: [MenuBarClickRouter.Segment] {
@@ -668,48 +840,86 @@ struct RotateFaceGeometry: Equatable {
 
   // MARK: - Faces
 
-  private func sparkRect(in geometry: RotateFaceGeometry, face rect: NSRect) -> NSRect {
-    let height = floor(min(16, max(6, rect.height - 8)))
+  private func sparkRect(in box: NSRect) -> NSRect {
+    let height = floor(min(16, max(6, box.height - 8)))
     return NSRect(
-      x: geometry.trailingBox.minX, y: floor(rect.midY - height / 2),
-      width: geometry.trailingBox.width, height: height)
+      x: box.minX, y: floor(box.midY - height / 2), width: box.width, height: height)
   }
 
-  private func trailingSquareRect(in geometry: RotateFaceGeometry, face rect: NSRect) -> NSRect {
-    let side = min(geometry.trailingBox.width, max(8, rect.height - 6))
+  private func trailingSquareRect(in box: NSRect) -> NSRect {
+    let side = min(box.width, max(8, box.height - 6))
     return NSRect(
-      x: geometry.trailingBox.maxX - side, y: floor(rect.midY - side / 2), width: side,
-      height: side)
+      x: floor(box.midX - side / 2), y: floor(box.midY - side / 2), width: side, height: side)
+  }
+
+  /// Draws a value whose numeric portion uses the standard value font and whose unit
+  /// (degree, RPM, W, V, A, …) uses the smaller compact unit font on the same baseline.
+  private func drawLabelAndCompactValue(
+    top: String, bottom: String, geometry: RotateFaceGeometry, topColor: NSColor,
+    bottomColor: NSColor, palette: MenuBarPalette
+  ) {
+    drawText(
+      top, at: .init(x: geometry.contentOriginX, y: geometry.labelOriginY(for: faceSmallFont)),
+      font: faceSmallFont, color: topColor, palette: palette)
+    let origin = NSPoint(
+      x: geometry.contentOriginX, y: geometry.valueOriginY(for: faceValueFont))
+    let parts = Self.splitValue(bottom)
+    drawText(parts.number, at: origin, font: faceValueFont, color: bottomColor, palette: palette)
+    if let unit = parts.unit, !unit.isEmpty {
+      let numberWidth = size(parts.number, font: faceValueFont).width
+      let unitOriginY = RotateFaceGeometry.unitOriginY(
+        numberOriginY: origin.y, numberFont: faceValueFont, unitFont: faceValueUnitFont)
+      drawText(
+        unit, at: .init(x: origin.x + numberWidth + Self.valueUnitGap, y: unitOriginY),
+        font: faceValueUnitFont, color: bottomColor, palette: palette)
+    }
   }
 
   private func drawComputeFace(
     _ item: MenuBarReadout, module: Module, in rect: NSRect, valueColor: NSColor,
     ink: RotateSlotPalette, palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(module.symbol, in: geometry, color: valueColor)
     drawTwoLineText(
       top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
       topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    guard let box = geometry.trailingBox else { return }
     drawSparkline(
-      item.values, in: sparkRect(in: geometry, face: rect),
+      item.values, in: sparkRect(in: box),
       domain: GraphDomain(values: item.values, fixedUpper: item.historyMaximum),
-      color: valueColor, ink: ink.ink, palette: palette, dashed: false,
+      color: valueColor, ink: ink, palette: palette, dashed: false,
       showUnavailable: true)
   }
 
+  private func drawSparklineTrack(in rect: NSRect, ink: RotateSlotPalette) {
+    let track = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+    ink.ink.withAlphaComponent(ink.increaseContrast ? 0.20 : 0.11).setFill()
+    track.fill()
+  }
+
   private func drawSparkline(
-    _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor, ink: NSColor,
-    palette: MenuBarPalette, dashed: Bool, showUnavailable: Bool = false
+    _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor,
+    ink: RotateSlotPalette, palette: MenuBarPalette, dashed: Bool,
+    showUnavailable: Bool = false, drawsTrack: Bool = true
   ) {
     guard rect.width > 0, rect.height > 0 else { return }
+    if drawsTrack { drawSparklineTrack(in: rect, ink: ink) }
     guard values.contains(where: { $0?.isFinite == true }) else {
       if showUnavailable {
         drawCenteredText(
-          "—", in: rect, font: faceSmallFont, color: ink.withAlphaComponent(0.65),
+          "—", in: rect, font: faceSmallFont, color: ink.ink.withAlphaComponent(0.65),
           palette: palette)
       }
       return
+    }
+    let plot = rect.insetBy(dx: 1.25, dy: 1.25)
+    guard plot.width > 0, plot.height > 0 else { return }
+    // Subtle hairline baseline at zero so the mini chart reads as a chart.
+    if let zero = domain.fraction(0) {
+      let baselineY = plot.minY + plot.height * CGFloat(zero)
+      ink.ink.withAlphaComponent(ink.increaseContrast ? 0.5 : 0.3).setFill()
+      NSRect(x: plot.minX, y: baselineY, width: plot.width, height: 0.5).fill()
     }
     let path = NSBezierPath()
     var continuing = false
@@ -719,14 +929,14 @@ struct RotateFaceGeometry: Equatable {
         continue
       }
       let point = NSPoint(
-        x: rect.minX + rect.width * CGFloat(index) / CGFloat(max(1, values.count - 1)),
-        y: rect.minY + rect.height * CGFloat(fraction))
+        x: plot.minX + plot.width * CGFloat(index) / CGFloat(max(1, values.count - 1)),
+        y: plot.minY + plot.height * CGFloat(fraction))
       if continuing { path.line(to: point) } else { path.move(to: point) }
       continuing = true
     }
     color.setStroke()
     if dashed { path.setLineDash([2, 1.5], count: 2, phase: 0) }
-    path.lineWidth = max(1, typography.historyStroke)
+    path.lineWidth = max(1.05, typography.historyStroke)
     path.lineJoinStyle = .round
     path.lineCapStyle = .round
     path.stroke()
@@ -736,14 +946,14 @@ struct RotateFaceGeometry: Equatable {
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.memory.symbol, in: geometry, color: valueColor)
     drawTwoLineText(
       top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
       topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    guard let box = geometry.trailingBox else { return }
     drawRing(
-      item.progress, in: trailingSquareRect(in: geometry, face: rect), fill: valueColor,
-      ink: ink.ink)
+      item.progress, in: trailingSquareRect(in: box), fill: valueColor, ink: ink.ink)
   }
 
   private func drawRing(_ progress: Double?, in rect: NSRect, fill: NSColor, ink: NSColor) {
@@ -771,16 +981,16 @@ struct RotateFaceGeometry: Equatable {
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.disks.symbol, in: geometry, color: valueColor)
     drawTwoLineText(
       top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
       topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    guard let box = geometry.trailingBox else { return }
     let height: CGFloat = 6
     let barRect = snapRect(
       .init(
-        x: geometry.trailingBox.minX, y: floor(rect.midY - height / 2),
-        width: geometry.trailingBox.width, height: height))
+        x: box.minX, y: floor(rect.midY - height / 2), width: box.width, height: height))
     drawCapacityBar(item.progress, in: barRect, fill: valueColor, ink: ink.ink, palette: palette)
   }
 
@@ -880,31 +1090,72 @@ struct RotateFaceGeometry: Equatable {
     }
   }
 
+  private func drawNetworkRow(
+    _ raw: String, rowCenterY: CGFloat, columns: RotateNetworkColumns, color: NSColor,
+    palette: MenuBarPalette
+  ) {
+    let parts = Self.splitNetworkRate(raw)
+    let numberOriginY = RotateFaceGeometry.originY(centerY: rowCenterY, font: faceNetworkNumberFont)
+    // One attributed line with right/left tab stops draws the arrow, right-aligned number
+    // and fixed-start unit together: fewer text operations per cut frame while keeping
+    // every row's columns identical.
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.tabStops = [
+      NSTextTab(
+        textAlignment: .right, location: columns.numberRightEdge - columns.arrowX, options: [:]),
+      NSTextTab(
+        textAlignment: .left, location: columns.unitStartX - columns.arrowX, options: [:]),
+    ]
+    var baseAttributes: [NSAttributedString.Key: Any] = [
+      .foregroundColor: color, .paragraphStyle: paragraph,
+    ]
+    if let shadow = palette.textShadow { baseAttributes[.shadow] = shadow }
+    let line = NSMutableAttributedString()
+    func append(_ text: String, font: NSFont) {
+      guard !text.isEmpty else { return }
+      var attributes = baseAttributes
+      attributes[.font] = font
+      line.append(NSAttributedString(string: text, attributes: attributes))
+    }
+    append(parts.arrow ?? "", font: faceNetworkArrowFont)
+    append("\t", font: faceNetworkNumberFont)
+    append(parts.number, font: faceNetworkNumberFont)
+    if let unit = parts.unit, !unit.isEmpty {
+      append("\t", font: faceNetworkUnitFont)
+      append(unit, font: faceNetworkUnitFont)
+    }
+    line.draw(at: .init(x: columns.arrowX, y: numberOriginY))
+  }
+
   private func drawNetworkFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.network.symbol, in: geometry, color: valueColor)
-    drawTwoLineText(
-      top: item.value, bottom: item.secondary ?? "↓ —", topFont: faceNetworkFont,
-      bottomFont: faceNetworkFont, topColor: valueColor, bottomColor: valueColor,
-      geometry: geometry, palette: palette)
-    let spark = sparkRect(in: geometry, face: rect)
+    let columns = networkColumns(in: geometry)
+    drawNetworkRow(
+      item.value, rowCenterY: geometry.labelCenterY, columns: columns, color: valueColor,
+      palette: palette)
+    drawNetworkRow(
+      item.secondary ?? "↓ —", rowCenterY: geometry.valueCenterY, columns: columns,
+      color: valueColor, palette: palette)
+    guard let box = geometry.trailingBox else { return }
+    let spark = sparkRect(in: box)
     let combined = item.values + item.secondValues
+    let domain = GraphDomain(values: combined, fixedUpper: item.historyMaximum)
     if combined.contains(where: { $0?.isFinite == true }) {
       // Both paired series share one domain, as in the graph/history style.
-      let domain = GraphDomain(values: combined, fixedUpper: item.historyMaximum)
       drawSparkline(
-        item.values, in: spark, domain: domain, color: valueColor, ink: ink.ink,
-        palette: palette, dashed: false)
+        item.values, in: spark, domain: domain, color: valueColor, ink: ink, palette: palette,
+        dashed: false)
       drawSparkline(
-        item.secondValues, in: spark, domain: domain, color: valueColor, ink: ink.ink,
-        palette: palette, dashed: true)
+        item.secondValues, in: spark, domain: domain, color: valueColor, ink: ink,
+        palette: palette, dashed: true, drawsTrack: false)
     } else {
-      drawCenteredText(
-        "—", in: spark, font: faceSmallFont, color: ink.ink.withAlphaComponent(0.65),
-        palette: palette)
+      drawSparkline(
+        [], in: spark, domain: domain, color: valueColor, ink: ink, palette: palette,
+        dashed: false, showUnavailable: true)
     }
   }
 
@@ -912,15 +1163,16 @@ struct RotateFaceGeometry: Equatable {
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.sensors.symbol, in: geometry, color: valueColor)
-    drawTwoLineText(
-      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
-      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    drawLabelAndCompactValue(
+      top: item.label, bottom: item.value, geometry: geometry, topColor: ink.ink,
+      bottomColor: valueColor, palette: palette)
+    guard let box = geometry.trailingBox else { return }
     drawSparkline(
-      item.values, in: sparkRect(in: geometry, face: rect),
+      item.values, in: sparkRect(in: box),
       domain: GraphDomain(values: item.values, fixedUpper: item.historyMaximum),
-      color: valueColor, ink: ink.ink, palette: palette, dashed: false,
+      color: valueColor, ink: ink, palette: palette, dashed: false,
       showUnavailable: true)
   }
 
@@ -937,10 +1189,10 @@ struct RotateFaceGeometry: Equatable {
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.clock.symbol, in: geometry, color: valueColor)
     if let clock = item.clock {
-      let width = max(0, rect.width - Self.gridChromeWidth)
+      let width = max(0, geometry.contentReserveWidth)
       if let second = clock.second {
         // Two-line custom content uses the smaller 10.5 pt stacked font and keeps both
         // row baselines inside the bar so descenders are never clipped at 22/24 pt.
@@ -972,9 +1224,8 @@ struct RotateFaceGeometry: Equatable {
     drawTwoLineText(
       top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
       topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
-    if let dial = defaultClockDial(for: item) {
-      drawDial(
-        dial, in: trailingSquareRect(in: geometry, face: rect), color: valueColor)
+    if let box = geometry.trailingBox, let dial = defaultClockDial(for: item) {
+      drawDial(dial, in: trailingSquareRect(in: box), color: valueColor)
     }
   }
 
@@ -982,19 +1233,19 @@ struct RotateFaceGeometry: Equatable {
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(
       item.symbol.isEmpty ? Module.weather.symbol : item.symbol, in: geometry, color: valueColor)
-    drawTwoLineText(
-      top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,
-      topColor: ink.ink, bottomColor: valueColor, geometry: geometry, palette: palette)
+    drawLabelAndCompactValue(
+      top: item.label, bottom: item.value, geometry: geometry, topColor: ink.ink,
+      bottomColor: valueColor, palette: palette)
   }
 
   private func drawOverviewFace(
     _ item: MenuBarReadout, in rect: NSRect, valueColor: NSColor, ink: RotateSlotPalette,
     palette: MenuBarPalette
   ) {
-    let geometry = Self.faceGeometry(in: rect)
+    let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.overview.symbol, in: geometry, color: valueColor)
     drawTwoLineText(
       top: item.label, bottom: item.value, topFont: faceSmallFont, bottomFont: faceValueFont,

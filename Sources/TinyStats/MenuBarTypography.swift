@@ -12,6 +12,15 @@ import TinyStatsCore
   let networkFonts: [MenuBarSize: NSFont]
   let networkStackWidths: [MenuBarSize: CGFloat]
   let networkInlineWidths: [MenuBarSize: CGFloat]
+  /// Intelligent-only compact rate typography: prominent tabular digits, small legible
+  /// units and arrows, and compact value units for sensors/weather.
+  let rotateNetworkNumberFont: NSFont
+  let rotateNetworkUnitFont: NSFont
+  let rotateNetworkArrowFont: NSFont
+  let rotateValueUnitFont: NSFont
+  let rotateNetworkArrowWidth: CGFloat
+  let rotateNetworkNumberWidth: CGFloat
+  let rotateNetworkUnitWidth: CGFloat
   let small: NSFont
   let calendarFont: NSFont
   let smallCalendarFont: NSFont
@@ -53,6 +62,15 @@ import TinyStatsCore
       })
     networkStackWidths = networkFonts.mapValues { Self.rateWidth($0) }
     networkInlineWidths = fonts.mapValues { Self.rateWidth($0) }
+    rotateNetworkNumberFont = .monospacedDigitSystemFont(ofSize: 11, weight: textWeight)
+    rotateNetworkUnitFont = .monospacedDigitSystemFont(ofSize: 7.5, weight: textWeight)
+    rotateNetworkArrowFont = .monospacedDigitSystemFont(ofSize: 8.5, weight: textWeight)
+    rotateValueUnitFont = .monospacedDigitSystemFont(ofSize: 8, weight: textWeight)
+    rotateNetworkArrowWidth = Self.maxWidth(["↑", "↓"], font: rotateNetworkArrowFont)
+    rotateNetworkNumberWidth = Self.maxWidth(
+      ["0", "999", "10.0", ">999", "—"], font: rotateNetworkNumberFont)
+    rotateNetworkUnitWidth = Self.maxWidth(
+      ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"], font: rotateNetworkUnitFont)
     small = .systemFont(ofSize: 9, weight: weight == .semibold ? .medium : textWeight)
     calendarFont = .monospacedDigitSystemFont(ofSize: 11, weight: textWeight)
     smallCalendarFont = .monospacedDigitSystemFont(ofSize: 7, weight: textWeight)
@@ -69,6 +87,10 @@ import TinyStatsCore
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
           .withSymbolConfiguration(configuration).map { (name, $0) }
       })
+  }
+
+  private static func maxWidth(_ candidates: [String], font: NSFont) -> CGFloat {
+    candidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
   }
 
   private static func rateWidth(_ font: NSFont) -> CGFloat {

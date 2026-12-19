@@ -3,6 +3,19 @@ import AppKit
 @testable import TinyStats
 @testable import TinyStatsCore
 
+/// A deterministic, realistic 40-sample history curve for visual QA. The waveform plus a
+/// small ripple reads as a trend rather than a sparse caret; tests that need gaps, valid
+/// zeros or unavailable data set their own explicit samples.
+private func historyCurve(
+  base: Double, amplitude: Double, phase: Double, ripple: Double = 0.18, spikes: [Int: Double] = [:]
+) -> [Double?] {
+  (0..<40).map { index in
+    let wave = sin((Double(index) + phase) / 6 * .pi) * amplitude
+    let noise = sin(Double(index) * 1.9 + phase) * amplitude * ripple
+    return max(0, base + wave + noise + (spikes[index] ?? 0))
+  }
+}
+
 /// Deterministic fixtures for the Intelligent slot; nothing here touches the real menu bar.
 @MainActor func rotateReadouts() -> [MenuBarReadout] {
   func readout(
@@ -16,26 +29,31 @@ import AppKit
     item.powerLowFace = powerLowFace
     item.isNetwork = module == .network
     switch module {
-    case .cpu, .gpu:
+    case .cpu:
       item.historyMaximum = 100
-      item.values = [nil, 0, 18, 35, nil, 22, 41, 23]
+      item.values = historyCurve(base: 24, amplitude: 11, phase: 0.4)
+    case .gpu:
+      item.historyMaximum = 100
+      item.values = historyCurve(base: 13, amplitude: 7, phase: 1.1)
     case .memory:
       item.historyMaximum = 100
-      item.values = [nil, 40, 52, 58]
+      item.values = historyCurve(base: 58, amplitude: 4, phase: 0.7, ripple: 0.08)
     case .disks:
       item.historyMaximum = 100
-      item.values = [nil, 55, 62]
+      item.values = historyCurve(base: 62, amplitude: 1.6, phase: 0.2, ripple: 0.05)
     case .network:
       item.historyMaximum = nil
-      item.values = [nil, 0, 120_000, 512, 900, 512]
-      item.secondValues = [nil, 0, 4_000, 2_000, 2_000]
+      item.values = historyCurve(
+        base: 2_400, amplitude: 1_500, phase: 0.3, ripple: 0.25, spikes: [9: 7_000, 26: 4_500])
+      item.secondValues = historyCurve(
+        base: 620, amplitude: 260, phase: 1.4, ripple: 0.2, spikes: [17: 1_200])
     case .sensors:
       item.isTemperatureSensor = true
       item.historyMaximum = 100
-      item.values = [nil, 30, 45, 52]
+      item.values = historyCurve(base: 52, amplitude: 5, phase: 0.9, ripple: 0.1)
     case .battery:
       item.historyMaximum = 100
-      item.values = [nil, 22, 18]
+      item.values = historyCurve(base: 22, amplitude: 4, phase: 0.5, ripple: 0.08)
     case .clock:
       item.clockDial = ClockDialReading(hour: 12, minute: 41)
     case .weather, .overview:
