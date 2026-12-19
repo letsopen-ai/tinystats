@@ -74,7 +74,7 @@ private func historyCurve(
     readout(.sensors, label: "CPU", value: "52°", progress: 52),
     readout(.battery, label: "BAT", value: "18%", progress: 18, powerLowFace: true),
     readout(.clock, label: "FRI", value: "12:41"),
-    readout(.weather, label: "Sunny", value: "18°"),
+    readout(.weather, label: "Sunny", value: "18°C"),
   ]
 }
 

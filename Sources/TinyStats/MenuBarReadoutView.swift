@@ -109,12 +109,14 @@ struct MenuBarReadout {
           temperatureSensor = true
         }
       } else {
-        label = "SENSOR"
-        temperatureSensor =
-          settings.sensorKey == "cpu" || settings.sensorKey.hasPrefix("T")
-        // Keep the selected kind's own template when the reading is temporarily missing;
-        // a temperature selection must never reserve a fan's 9999 RPM width.
-        sensorKind = Self.inferredSensorKind(forKey: settings.sensorKey)
+        // Keep the selected kind visible and stable when the reading is temporarily
+        // missing: a short kind label avoids the wide generic SENSOR width so the fixed
+        // slot never grows/jumps on missing/return, and never reserves a fan's width on
+        // a temperature selection.
+        let missingKind = Self.inferredSensorKind(forKey: settings.sensorKey)
+        sensorKind = missingKind
+        temperatureSensor = missingKind == .temperature
+        label = Self.missingSensorLabel(for: missingKind)
       }
     case .battery:
       let reading = s.batteries.first
@@ -203,6 +205,17 @@ struct MenuBarReadout {
   /// Kind inferred from the established SMC/IOReport key conventions for the selected
   /// sensor. Used only to reserve a stable layout template while a reading is unavailable;
   /// it never supplies a displayed value or unit.
+  static func missingSensorLabel(for kind: SensorReading.Kind?) -> String {
+    switch kind {
+    case .temperature: "TEMP"
+    case .fan: "FAN"
+    case .power: "PWR"
+    case .voltage: "VOLT"
+    case .current: "AMP"
+    case nil: "SENSOR"
+    }
+  }
+
   static func inferredSensorKind(forKey key: String) -> SensorReading.Kind? {
     if key == "cpu" || key.hasPrefix("T") { return .temperature }
     if key.hasPrefix("F") { return .fan }

@@ -125,6 +125,14 @@ struct RotateValueParts: Equatable {
   let unit: String?
 }
 
+/// Display split for compact values: a degree sign stays attached to the number at the
+/// main value font (so `52°` does not look like `52 o`), leaving only a trailing `C`/`F`
+/// or measurement unit for the smaller font.
+struct RotateValueDisplayParts: Equatable {
+  let main: String
+  let unit: String?
+}
+
 /// Fixed column geometry for one Intelligent Network face. Both rate rows share the
 /// arrow x, number right edge and unit start x.
 struct RotateNetworkColumns: Equatable {
@@ -398,9 +406,22 @@ struct RotateNetworkColumns: Equatable {
 
   /// Width of a compact numeric+unit value using the prominent numeric font and the
   /// smaller legible unit font, with a tight fixed gap.
+  /// Splits a compact value for drawing/measurement: degree signs stay attached to the
+  /// main number (`52°`, `18°`), while `C`/`F` or other units draw smaller on the same
+  /// baseline.
+  static func displayParts(_ raw: String) -> RotateValueDisplayParts {
+    let parts = splitValue(raw)
+    guard let unit = parts.unit, unit.hasPrefix("°") else {
+      return RotateValueDisplayParts(main: parts.number, unit: parts.unit)
+    }
+    let suffix = String(unit.dropFirst())
+    return RotateValueDisplayParts(
+      main: parts.number + "°", unit: suffix.isEmpty ? nil : suffix)
+  }
+
   private func compactValueWidth(_ value: String) -> CGFloat {
-    let parts = Self.splitValue(value)
-    var width = size(parts.number, font: faceValueFont).width
+    let parts = Self.displayParts(value)
+    var width = size(parts.main, font: faceValueFont).width
     if let unit = parts.unit, !unit.isEmpty {
       width += Self.valueUnitGap + size(unit, font: faceValueUnitFont).width
     }
@@ -435,20 +456,23 @@ struct RotateNetworkColumns: Equatable {
     let templates: [String]
     switch Self.resolvedSensorKind(for: item) {
     case .temperature:
-      // SensorReading.formatted(compact:) prints temperature as digits + degree only
-      // (`52°`, `126°`, `-12°`); reserve exactly those actual compact templates, not the
-      // wider C/F letter forms used by non-compact displays.
-      templates = ["100°", "-12°"]
+      // SensorReading.formatted(compact:) prints digits + attached degree only
+      // (`52°`, `126°`, `-12°`, up to 257°F / 125°C); reserve those actual compact
+      // templates, not the wider C/F letter forms used by non-compact displays.
+      templates = ["257°", "-12°"]
     case .fan:
-      templates = ["9999 RPM", "1200 rpm"]
+      // Hardware.valid allows 0 <= rpm < 20000; compact fan output is lowercase `rpm`.
+      templates = ["19999 rpm", "9999 RPM"]
     case .power:
-      templates = ["9999.9 W", "1000 W", "6.8W"]
+      // Hardware.valid allows 0 <= W < 1500; compact output has one decimal.
+      templates = ["1499.9 W", "1000 W", "6.8W"]
     case .voltage:
-      templates = ["100.0 V", "1.2V"]
+      templates = ["100.0 V", "59.9 V", "1.2V"]
     case .current:
-      templates = ["100.0 A", "2.4A"]
+      // Hardware.valid allows |A| < 300; reserve the signed extreme.
+      templates = ["-300.0 A", "300.0 A", "2.4A"]
     case nil:
-      templates = ["9999 RPM", "9999.9 W", "100.0 V", "100.0 A"]
+      templates = ["19999 rpm", "1499.9 W", "100.0 V", "-300.0 A"]
     }
     return templates.map { ceil(compactValueWidth($0)) }.max() ?? 0
   }
@@ -469,9 +493,8 @@ struct RotateNetworkColumns: Equatable {
     case nil:
       templates = ["CPU", "GPU", "TEMP", "FAN", "PWR", "VOLT", "AMP", "CUR", "SENSOR"]
     }
-    // Include the actual current label so an unavailable reading's `SENSOR` label fits
-    // without inflating available temperature faces with the widest missing label.
-    if !item.label.isEmpty { templates.append(item.label) }
+    // Availability never changes the reserve: missing readings use the same short kind
+    // labels (`TEMP`/`FAN`/`PWR`/`VOLT`/`AMP`) and therefore never jump the slot width.
     return templates.map { ceil(size($0, font: faceSmallFont).width) }.max() ?? 0
   }
 
@@ -978,14 +1001,14 @@ struct RotateNetworkColumns: Equatable {
       font: faceSmallFont, color: topColor, palette: palette)
     let origin = NSPoint(
       x: geometry.contentOriginX, y: geometry.valueOriginY(for: faceValueFont))
-    let parts = Self.splitValue(bottom)
-    drawText(parts.number, at: origin, font: faceValueFont, color: bottomColor, palette: palette)
+    let parts = Self.displayParts(bottom)
+    drawText(parts.main, at: origin, font: faceValueFont, color: bottomColor, palette: palette)
     if let unit = parts.unit, !unit.isEmpty {
-      let numberWidth = size(parts.number, font: faceValueFont).width
+      let mainWidth = size(parts.main, font: faceValueFont).width
       let unitOriginY = RotateFaceGeometry.unitOriginY(
         numberOriginY: origin.y, numberFont: faceValueFont, unitFont: faceValueUnitFont)
       drawText(
-        unit, at: .init(x: origin.x + numberWidth + Self.valueUnitGap, y: unitOriginY),
+        unit, at: .init(x: origin.x + mainWidth + Self.valueUnitGap, y: unitOriginY),
         font: faceValueUnitFont, color: bottomColor, palette: palette)
     }
   }

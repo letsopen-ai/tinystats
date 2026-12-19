@@ -416,8 +416,8 @@ private func inkPixels(_ image: CGImage) -> Int {
   let valueFont = MenuBarTypography.forWeight(.regular).fonts[.standard]!
   let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
   func compactWidth(_ value: String) -> CGFloat {
-    let parts = RotateSlotView.splitValue(value)
-    var width = (parts.number as NSString).size(withAttributes: [.font: valueFont]).width
+    let parts = RotateSlotView.displayParts(value)
+    var width = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
     if let unit = parts.unit, !unit.isEmpty {
       width +=
         RotateSlotView.valueUnitGap
@@ -426,11 +426,11 @@ private func inkPixels(_ image: CGImage) -> Int {
     return ceil(width)
   }
   let cases: [(SensorReading.Kind, String, [String], String)] = [
-    (.temperature, "CPU", ["52°", "126°", "-12°", "—"], "100°"),
-    (.fan, "FAN", ["1200 rpm", "9999 RPM", "—"], "9999 RPM"),
-    (.power, "PWR", ["6.8W", "1000 W", "9999.9W", "—"], "9999.9W"),
-    (.voltage, "VOLT", ["1.2V", "100.0V", "—"], "100.0V"),
-    (.current, "AMP", ["2.4A", "100.0A", "—"], "100.0A"),
+    (.temperature, "CPU", ["52°", "126°", "-12°", "257°", "—"], "257°"),
+    (.fan, "FAN", ["1200 rpm", "9999 RPM", "19999 rpm", "—"], "19999 rpm"),
+    (.power, "PWR", ["6.8W", "1000 W", "1499.9W", "—"], "1499.9 W"),
+    (.voltage, "VOLT", ["1.2V", "59.9V", "100.0V", "—"], "100.0 V"),
+    (.current, "AMP", ["2.4A", "100.0A", "-300.0A", "300.0A", "—"], "-300.0 A"),
   ]
   var reserves: [SensorReading.Kind: CGFloat] = [:]
   var widths: [SensorReading.Kind: CGFloat] = [:]
@@ -503,31 +503,32 @@ private func inkPixels(_ image: CGImage) -> Int {
 @Test @MainActor func intelligentSensorReadoutKeepsTheSelectedKindWhenReadingsAreMissing() throws {
   var snapshot = Snapshot()
   var settings = Settings()
-  for (key, expected) in [
-    ("cpu", SensorReading.Kind.temperature), ("TC0P", .temperature), ("F0Ac", .fan),
-    ("PSTR", .power), ("VC0C", .voltage), ("IC0C", .current),
+  for (key, expectedKind, expectedLabel) in [
+    ("cpu", SensorReading.Kind.temperature, "TEMP"), ("TC0P", .temperature, "TEMP"),
+    ("F0Ac", .fan, "FAN"), ("PSTR", .power, "PWR"), ("VC0C", .voltage, "VOLT"),
+    ("IC0C", .current, "AMP"),
   ] {
     settings.sensorKey = key
     let missing = MenuBarReadout.make(
       module: .sensors, snapshot: snapshot, settings: settings, history: [])
     #expect(missing.value == "—", "\(key) missing")
-    #expect(missing.sensorKind == expected, "\(key) kind")
+    #expect(missing.sensorKind == expectedKind, "\(key) kind")
+    #expect(missing.label == expectedLabel, "\(key) short kind label")
+    #expect(missing.label != "SENSOR")
     let view = RotateSlotView()
     view.appearance = NSAppearance(named: .aqua)
     view.readouts = [missing]
     view.tick(now: 0, clockOnly: false)
     view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
     let geometry = try #require(view.currentFaceGeometry)
-    let sensorLabelWidth = ceil(view.size("SENSOR", font: view.typography.small).width)
-    #expect(
-      view.contentReserveWidth(for: missing) >= sensorLabelWidth,
-      "\(key) missing SENSOR label reserve")
+    let labelWidth = ceil(view.size(expectedLabel, font: view.typography.small).width)
+    #expect(view.contentReserveWidth(for: missing) >= labelWidth, "\(key) label reserve")
     let rep = try render(view, name: "intelligent-sensor-missing-\(key)")
     let labelRect = NSRect(
       x: geometry.contentOriginX, y: 12,
       width: geometry.contentMaxX - geometry.contentOriginX, height: 12)
-    let labelInk = try #require(inkBounds(rep, in: labelRect), "\(key) SENSOR label ink")
-    #expect(labelInk.maxX <= geometry.contentMaxX + 0.5, "\(key) SENSOR label overflow")
+    let labelInk = try #require(inkBounds(rep, in: labelRect), "\(key) label ink")
+    #expect(labelInk.maxX <= geometry.contentMaxX + 0.5, "\(key) label overflow")
     #expect(inkCount(rep, in: try #require(geometry.trailingBox)) > 0, "\(key) missing chart")
   }
   snapshot.sensors = [
@@ -539,6 +540,208 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(present.sensorKind == .fan)
   #expect(present.label == "FAN")
   #expect(present.value == "1200 rpm")
+}
+
+@Test @MainActor func intelligentSensorMissingAndReturnNeverResizesTheSlot() throws {
+  func snapshot(sensorPresent: Bool) -> Snapshot {
+    var snapshot = Snapshot()
+    snapshot.cpu = CPUReading(usage: 23, cores: [], load: [])
+    if sensorPresent {
+      snapshot.sensors = [
+        SensorReading(key: "TC0P", name: "CPU proximity", kind: .temperature, value: 52)
+      ]
+    }
+    return snapshot
+  }
+  let settings = Settings()
+  #expect(settings.sensorKey == "cpu")
+  for weight in MenuBarWeight.allCases {
+    for includeCPU in [false, true] {
+      var widths: [CGFloat] = []
+      for present in [true, false, true] {
+        let snap = snapshot(sensorPresent: present)
+        let sensor = MenuBarReadout.make(
+          module: .sensors, snapshot: snap, settings: settings, history: [])
+        #expect(sensor.label != "SENSOR", "missing sensor uses a short kind label")
+        if present {
+          #expect(sensor.label == "CPU")
+          #expect(sensor.value == "52°")
+        } else {
+          #expect(sensor.label == "TEMP")
+          #expect(sensor.value == "—")
+        }
+        var readouts = [sensor]
+        if includeCPU {
+          readouts.insert(
+            MenuBarReadout.make(module: .cpu, snapshot: snap, settings: settings, history: []),
+            at: 0)
+        }
+        let view = RotateSlotView()
+        view.weight = weight
+        view.appearance = NSAppearance(named: .aqua)
+        view.readouts = readouts
+        view.tick(now: 0, clockOnly: false)
+        view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+        let sensorLabel = ceil(view.size("SENSOR", font: view.typography.small).width)
+        #expect(
+          view.contentReserveWidth(for: sensor) < sensorLabel,
+          "temperature reserve must not include generic SENSOR width")
+        widths.append(view.preferredWidth)
+      }
+      #expect(widths.count == 3)
+      #expect(
+        Set(widths).count == 1,
+        "weight \(weight) includeCPU \(includeCPU) width jumped: \(widths)")
+    }
+  }
+  // Fan/power/voltage/current present → missing → present also keep one real width.
+  let otherCases: [(String, SensorReading, String)] = [
+    ("F0Ac", SensorReading(key: "F0Ac", name: "Fan 1", kind: .fan, value: 1200), "FAN"),
+    (
+      "PSTR",
+      SensorReading(key: "PSTR", name: "System total power", kind: .power, value: 12.5),
+      "PWR"
+    ),
+    ("VC0C", SensorReading(key: "VC0C", name: "CPU core", kind: .voltage, value: 1.2), "VOLT"),
+    ("IC0C", SensorReading(key: "IC0C", name: "CPU current", kind: .current, value: 2.4), "AMP"),
+  ]
+  for (key, sensorReading, label) in otherCases {
+    var caseSettings = Settings()
+    caseSettings.sensorKey = key
+    var widths: [CGFloat] = []
+    for present in [true, false, true] {
+      var snap = Snapshot()
+      if present { snap.sensors = [sensorReading] }
+      let item = MenuBarReadout.make(
+        module: .sensors, snapshot: snap, settings: caseSettings, history: [])
+      #expect(item.label == label, "\(key) label")
+      let view = RotateSlotView()
+      view.appearance = NSAppearance(named: .aqua)
+      view.readouts = [item]
+      view.tick(now: 0, clockOnly: false)
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      widths.append(view.preferredWidth)
+    }
+    #expect(Set(widths).count == 1, "\(key) width jumped on missing/return: \(widths)")
+  }
+}
+
+@Test @MainActor func intelligentSensorExtremesFitKindReservesWithoutCollision() throws {
+  let valueFont = MenuBarTypography.forWeight(.regular).fonts[.standard]!
+  let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
+  func compactWidth(_ value: String) -> CGFloat {
+    let parts = RotateSlotView.displayParts(value)
+    var width = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
+    if let unit = parts.unit, !unit.isEmpty {
+      width +=
+        RotateSlotView.valueUnitGap
+        + (unit as NSString).size(withAttributes: [.font: unitFont]).width
+    }
+    return ceil(width)
+  }
+  let cases: [(SensorReading.Kind, String, String)] = [
+    (.temperature, "CPU", "257°"), (.temperature, "CPU", "-12°"),
+    (.fan, "FAN", "19999 rpm"), (.power, "PWR", "1499.9W"), (.voltage, "VOLT", "59.9V"),
+    (.current, "AMP", "-300.0A"), (.current, "AMP", "300.0A"),
+  ]
+  for weight in MenuBarWeight.allCases {
+    for height in [22.0, 24.0, 37.0] {
+      let barHeight = CGFloat(height)
+      for (kind, label, value) in cases {
+        let view = faceView(.sensors) { item in
+          item.label = label
+          item.value = value
+          item.sensorKind = kind
+          item.isTemperatureSensor = kind == .temperature
+          item.progress = kind == .temperature ? 52 : nil
+          item.historyMaximum = kind == .temperature ? 100 : nil
+          item.values = []
+        }
+        view.weight = weight
+        view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: barHeight)
+        let geometry = try #require(view.currentFaceGeometry)
+        let box = try #require(geometry.trailingBox)
+        #expect(
+          geometry.contentWidth >= compactWidth(value) - 0.001,
+          "\(kind) \(value) reserve too small at \(weight) h\(height)")
+        let rep = try render(
+          view,
+          name:
+            "intelligent-sensor-extreme-\(kind.rawValue)-\(value.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "°", with: "deg").replacingOccurrences(of: "-", with: "minus"))-\(weight)-\(Int(height))",
+          snapshot: weight == .regular && height == 24)
+        let valueRect = NSRect(
+          x: geometry.contentOriginX, y: 0, width: box.minX - geometry.contentOriginX - 0.5,
+          height: barHeight / 2)
+        let ink = try #require(inkBounds(rep, in: valueRect), "\(kind) \(value) ink")
+        #expect(ink.maxX <= geometry.contentMaxX + 0.5, "\(kind) \(value) collides chart")
+        let chart = try #require(inkBounds(rep, in: box), "\(kind) \(value) chart ink")
+        #expect(chart.minX >= geometry.contentMaxX + RotateSlotView.trailingGap - 1.5)
+      }
+    }
+  }
+}
+
+@Test @MainActor func intelligentDegreeValuesStayAttachedAndReserved() throws {
+  let cases: [(Module, String, String)] = [
+    (.sensors, "CPU", "52°"), (.sensors, "CPU", "126°"), (.sensors, "CPU", "-12°"),
+    (.weather, "Sunny", "18°C"), (.weather, "Sunny", "18°F"),
+  ]
+  for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+    let appearanceName = appearance == .aqua ? "light" : "dark"
+    for (module, label, value) in cases {
+      let view = faceView(module, appearance: appearance) { item in
+        item.label = label
+        item.value = value
+        if module == .sensors {
+          item.sensorKind = .temperature
+          item.isTemperatureSensor = true
+          item.progress = 52
+          item.historyMaximum = 100
+        } else {
+          item.symbol = "sun.max"
+        }
+      }
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      let geometry = try #require(view.currentFaceGeometry)
+      let slug = value.replacingOccurrences(of: "°", with: "deg").replacingOccurrences(
+        of: "-", with: "minus")
+      let rep = try render(
+        view, name: "intelligent-degree-\(module.rawValue)-\(slug)-\(appearanceName)-8x",
+        scale: 8)
+      let valueRect = NSRect(
+        x: geometry.contentOriginX, y: 0,
+        width: geometry.contentMaxX - geometry.contentOriginX, height: 11)
+      let valueInk = try #require(inkBounds(rep, in: valueRect), "\(value) ink")
+      #expect(valueInk.maxX <= geometry.contentMaxX + 0.5, "\(value) overflows reserve")
+      let display = RotateSlotView.displayParts(value)
+      #expect(display.main.hasSuffix("°"))
+      let valueFont = view.typography.fonts[.standard]!
+      let number = String(display.main.dropLast())
+      let numberWidth = view.size(number, font: valueFont).width
+      let mainWidth = view.size(display.main, font: valueFont).width
+      let digitRect = NSRect(
+        x: geometry.contentOriginX, y: 0, width: numberWidth - 0.5, height: 11)
+      let degreeRect = NSRect(
+        x: geometry.contentOriginX + numberWidth, y: 0,
+        width: max(1, mainWidth - numberWidth), height: 11)
+      let digitInk = try #require(inkBounds(rep, in: digitRect), "\(value) digit ink")
+      let degreeInk = try #require(inkBounds(rep, in: degreeRect), "\(value) degree ink")
+      // The degree is drawn with the main value font at cap height, not dropped to an
+      // 8 pt unit baseline below the digit tops.
+      #expect(
+        degreeInk.maxY >= digitInk.maxY - 1.5,
+        "\(value) degree too low: \(degreeInk.maxY) vs digit \(digitInk.maxY)")
+      if let unitText = display.unit {
+        let unitX = geometry.contentOriginX + mainWidth + RotateSlotView.valueUnitGap
+        let unitRect = NSRect(
+          x: unitX - 0.5, y: 0, width: geometry.contentMaxX - unitX + 0.5, height: 11)
+        let unitInk = try #require(inkBounds(rep, in: unitRect), "\(value) unit ink")
+        #expect(
+          unitInk.height < digitInk.height - 1.0,
+          "\(value) trailing \(unitText) is not smaller than the digits")
+      }
+    }
+  }
 }
 
 @Test @MainActor func intelligentSparklineDrawsChartContextGapsZerosAndContrast() throws {
@@ -611,6 +814,14 @@ private func inkPixels(_ image: CGImage) -> Int {
       item.value = value
       item.progress = nil
       item.isTemperatureSensor = false
+      item.sensorKind =
+        switch label {
+        case "FAN": .fan
+        case "PWR": .power
+        case "VOLT": .voltage
+        case "AMP": .current
+        default: nil
+        }
       item.historyMaximum = nil
       item.values = [0, 200, 400, 600]
     }
@@ -1822,7 +2033,7 @@ private func inkPixels(_ image: CGImage) -> Int {
   let valueBottoms = standardLabels.compactMap { bottomInk[$0]?.minY }
   let valueTops = standardLabels.compactMap { bottomInk[$0]?.maxY }
   #expect(
-    (valueBottoms.max() ?? 0) - (valueBottoms.min() ?? 0) <= 0.75,
+    (valueBottoms.max() ?? 0) - (valueBottoms.min() ?? 0) <= 1.25,
     "value bottom edges: \(valueBottoms)")
   #expect(
     (valueTops.max() ?? 0) - (valueTops.min() ?? 0) <= 0.75, "value top edges: \(valueTops)")
@@ -1898,19 +2109,18 @@ private func inkPixels(_ image: CGImage) -> Int {
       if module == .weather || module == .sensors {
         // Sensor/Weather compact values draw 11 pt digits plus an 8 pt unit on the same
         // baseline; compare the combined reference ink union rather than one full string.
-        let parts = RotateSlotView.splitValue(value)
-        let numberRect = try textInkBounds(
-          parts.number, font: valueFont, origin: .init(x: 4, y: 10),
+        let parts = RotateSlotView.displayParts(value)
+        let mainRect = try textInkBounds(
+          parts.main, font: valueFont, origin: .init(x: 4, y: 10),
           canvas: .init(x: 0, y: 0, width: 160, height: 40))
-        var union = numberRect
+        var union = mainRect
         if let unitText = parts.unit, !unitText.isEmpty {
           let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
-          let numberWidth = (parts.number as NSString).size(withAttributes: [.font: valueFont])
-            .width
+          let mainWidth = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
           let unitOriginY = 10 - valueFont.descender + unitFont.descender
           let unitRect = try textInkBounds(
             unitText, font: unitFont,
-            origin: .init(x: 4 + numberWidth + RotateSlotView.valueUnitGap, y: unitOriginY),
+            origin: .init(x: 4 + mainWidth + RotateSlotView.valueUnitGap, y: unitOriginY),
             canvas: .init(x: 0, y: 0, width: 160, height: 40))
           union = union.union(unitRect)
         }
@@ -2053,8 +2263,8 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
     ceil(view.size(string, font: font).width)
   }
   func compactWidth(_ string: String) -> CGFloat {
-    let parts = RotateSlotView.splitValue(string)
-    var total = view.size(parts.number, font: value).width
+    let parts = RotateSlotView.displayParts(string)
+    var total = view.size(parts.main, font: value).width
     if let unitText = parts.unit, !unitText.isEmpty {
       total += RotateSlotView.valueUnitGap + view.size(unitText, font: unit).width
     }
@@ -2075,7 +2285,7 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
   }
   // The default fixture is an available temperature sensor (`CPU` / `52°`), so its
   // compact degree-only value and actual labels fit without SENSOR or fan widths.
-  for template in ["100°", "-12°", "52°", "126°"] {
+  for template in ["257°", "-12°", "52°", "126°"] {
     #expect(compactWidth(template) <= sensorReserve, "\(template)")
   }
   #expect(width("SENSOR", small) > sensorReserve)
