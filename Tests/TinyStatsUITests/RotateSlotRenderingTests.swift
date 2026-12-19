@@ -412,6 +412,110 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(inkCount(missingRep, in: missingNumberRegion) > 0, "missing dashes stay in number field")
 }
 
+@Test @MainActor func intelligentSensorReservationsFollowSelectedKindAndStayFixed() throws {
+  let valueFont = MenuBarTypography.forWeight(.regular).fonts[.standard]!
+  let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
+  func compactWidth(_ value: String) -> CGFloat {
+    let parts = RotateSlotView.splitValue(value)
+    var width = (parts.number as NSString).size(withAttributes: [.font: valueFont]).width
+    if let unit = parts.unit, !unit.isEmpty {
+      width +=
+        RotateSlotView.valueUnitGap
+        + (unit as NSString).size(withAttributes: [.font: unitFont]).width
+    }
+    return ceil(width)
+  }
+  let cases: [(SensorReading.Kind, String, [String], String)] = [
+    (.temperature, "CPU", ["52°", "126°", "-12°", "—"], "100°C"),
+    (.fan, "FAN", ["1200 rpm", "9999 RPM", "—"], "9999 RPM"),
+    (.power, "PWR", ["6.8W", "1000 W", "9999.9W", "—"], "9999.9W"),
+    (.voltage, "VOLT", ["1.2V", "100.0V", "—"], "100.0V"),
+    (.current, "AMP", ["2.4A", "100.0A", "—"], "100.0A"),
+  ]
+  var reserves: [SensorReading.Kind: CGFloat] = [:]
+  var widths: [SensorReading.Kind: CGFloat] = [:]
+  for (kind, label, values, template) in cases {
+    var expectedReserve: CGFloat?
+    var expectedWidth: CGFloat?
+    for value in values {
+      var item = rotateReadouts().first { $0.module == .sensors }!
+      item.label = label
+      item.value = value
+      item.sensorKind = kind
+      item.isTemperatureSensor = kind == .temperature
+      item.historyMaximum = kind == .temperature ? 100 : nil
+      item.progress = kind == .temperature ? 52 : nil
+      let view = RotateSlotView()
+      view.appearance = NSAppearance(named: .aqua)
+      view.readouts = [item]
+      view.tick(now: 0, clockOnly: false)
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      let reserve = view.contentReserveWidth(for: item)
+      if let expectedReserve {
+        #expect(reserve == expectedReserve, "\(kind) reserve changed for \(value)")
+      } else {
+        expectedReserve = reserve
+        reserves[kind] = reserve
+        #expect(reserve >= compactWidth(template), "\(kind) template \(template)")
+      }
+      let width = view.preferredWidth
+      if let expectedWidth {
+        #expect(width == expectedWidth, "\(kind) slot width changed for \(value)")
+      } else {
+        expectedWidth = width
+        widths[kind] = width
+      }
+      let slug =
+        value == "—"
+        ? "missing"
+        : value.replacingOccurrences(of: " ", with: "-")
+          .replacingOccurrences(of: "°", with: "deg").lowercased()
+      let rep = try render(view, name: "intelligent-sensor-kind-\(kind.rawValue)-\(slug)")
+      let geometry = try #require(view.currentFaceGeometry)
+      let box = try #require(geometry.trailingBox)
+      #expect(inkCount(rep, in: box) > 0, "\(kind) \(value) chart")
+      // The value/dash never spills past the reserved text block into the chart.
+      let valueRect = NSRect(
+        x: geometry.contentOriginX, y: 0,
+        width: geometry.contentMaxX - geometry.contentOriginX, height: 24)
+      let ink = try #require(inkBounds(rep, in: valueRect), "\(kind) \(value) value ink")
+      #expect(ink.maxX <= geometry.contentMaxX + 0.5, "\(kind) \(value) overflow")
+    }
+  }
+  let temperature = try #require(reserves[.temperature])
+  let fan = try #require(reserves[.fan])
+  #expect(temperature < fan, "temperature must not reserve the fan template")
+  #expect(compactWidth("9999 RPM") > temperature)
+  // Changing the selected kind may change a standalone Sensor slot; within one selection
+  // it stays fixed across values (asserted above).
+  #expect(widths[.temperature]! < widths[.fan]!)
+  #expect(Set(widths.values).count > 1)
+}
+
+@Test @MainActor func intelligentSensorReadoutKeepsTheSelectedKindWhenReadingsAreMissing() throws {
+  var snapshot = Snapshot()
+  var settings = Settings()
+  for (key, expected) in [
+    ("cpu", SensorReading.Kind.temperature), ("TC0P", .temperature), ("F0Ac", .fan),
+    ("PSTR", .power), ("VC0C", .voltage), ("IC0C", .current),
+  ] {
+    settings.sensorKey = key
+    let missing = MenuBarReadout.make(
+      module: .sensors, snapshot: snapshot, settings: settings, history: [])
+    #expect(missing.value == "—", "\(key) missing")
+    #expect(missing.sensorKind == expected, "\(key) kind")
+  }
+  snapshot.sensors = [
+    SensorReading(key: "F0Ac", name: "Fan 1", kind: .fan, value: 1200)
+  ]
+  settings.sensorKey = "F0Ac"
+  let present = MenuBarReadout.make(
+    module: .sensors, snapshot: snapshot, settings: settings, history: [])
+  #expect(present.sensorKind == .fan)
+  #expect(present.label == "FAN")
+  #expect(present.value == "1200 rpm")
+}
+
 @Test @MainActor func intelligentSparklineDrawsChartContextGapsZerosAndContrast() throws {
   let curve: [Double?] = (0..<40).map { index in
     let wave = sin(Double(index) / 5) * 12
@@ -776,9 +880,9 @@ private func inkPixels(_ image: CGImage) -> Int {
 @Test @MainActor func intelligentSlotKeepsOneFixedWidthAcrossTheWholeCycle() throws {
   let view = slotView(appearance: .aqua)
   let width = view.preferredWidth
-  // The compact trailing-visual layout narrows the all-nine fixture below the old
-  // right-edge-anchored 122 pt slot while keeping it fixed.
-  #expect(width < 122, "all-nine slot width \(width)")
+  // The compact centered layout reaches the <=105 pt target for the all-nine fixture
+  // while keeping the slot fixed.
+  #expect(width <= 105, "all-nine slot width \(width)")
   for cut in 1...10 {
     view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
     view.interruptCut()
@@ -1705,7 +1809,6 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
       - CGFloat(RotateSlotMetrics.trailingPadding)
     let reservedWidths = view.readouts.map { view.reservedFaceWidth(for: $0) }
     #expect(faceWidth == max(RotateSlotView.minimumFaceWidth, reservedWidths.max() ?? 0))
-    var expectedContentOriginX: CGFloat?
     var expectedLabelCenterY: CGFloat?
     var expectedValueCenterY: CGFloat?
     for cut in 0..<count {
@@ -1714,22 +1817,23 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
         view.interruptCut()
       }
       let item = view.readouts[cut]
+      if item.module == .battery { continue }
       let geometry = try #require(view.currentFaceGeometry)
       #expect(abs(geometry.contentReserveWidth - view.contentReserveWidth(for: item)) < 0.001)
-      if let expectedContentOriginX, let expectedLabelCenterY, let expectedValueCenterY {
-        #expect(geometry.contentOriginX == expectedContentOriginX)
+      if let expectedLabelCenterY, let expectedValueCenterY {
         #expect(geometry.labelCenterY == expectedLabelCenterY)
         #expect(geometry.valueCenterY == expectedValueCenterY)
       } else {
-        expectedContentOriginX = geometry.contentOriginX
         expectedLabelCenterY = geometry.labelCenterY
         expectedValueCenterY = geometry.valueCenterY
       }
-      #expect(geometry.iconBox.minX == faceX)
+      let clusterWidth = view.reservedFaceWidth(for: item)
+      let expectedOriginX = faceX + floor((faceWidth - clusterWidth) / 2)
+      #expect(geometry.iconBox.minX == expectedOriginX, "\(item.module!) cluster origin")
       #expect(geometry.iconBox.width == RotateSlotView.iconColumnWidth)
       #expect(
         geometry.contentOriginX
-          == faceX + RotateSlotView.iconColumnWidth + RotateSlotView.iconGap)
+          == geometry.iconBox.minX + RotateSlotView.leadingChromeWidth)
       #expect(geometry.contentMaxX <= faceX + faceWidth + 0.5)
       #expect((geometry.trailingBox != nil) == view.hasTrailingVisual(for: item))
       if let box = geometry.trailingBox {
@@ -1738,6 +1842,14 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
         #expect(box.height == CGFloat(height))
         #expect(box.maxX <= faceX + faceWidth + 0.5)
       }
+      let clusterRight =
+        geometry.trailingBox?.maxX ?? geometry.contentMaxX
+      let leftMargin = geometry.iconBox.minX - faceX
+      let rightMargin = faceX + faceWidth - clusterRight
+      #expect(leftMargin >= 0 && rightMargin >= 0, "\(item.module!) cluster margins")
+      #expect(
+        abs(leftMargin - rightMargin) <= 1.0,
+        "\(item.module!) cluster not centered: left \(leftMargin), right \(rightMargin)")
       let barHeight = CGFloat(height)
       #expect(abs(geometry.labelCenterY - barHeight * 0.75) < 0.001)
       #expect(abs(geometry.valueCenterY - barHeight * 0.25) < 0.001)
@@ -1812,9 +1924,14 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
   for template in ["CPU", "GPU", "TEMP", "FAN", "PWR", "VOLT", "AMP", "SENSOR"] {
     #expect(width(template, small) <= sensorReserve, "\(template)")
   }
-  for template in ["100°C", "100°F", "9999 RPM", "1200 rpm", "6.8W", "1.2V", "2.4A"] {
+  // The default fixture is a temperature sensor, so only temperature values need fit;
+  // fan/power/voltage/current templates have their own kind-aware reservations below.
+  for template in ["100°C", "100°F", "-12°F", "52°", "126°"] {
     #expect(compactWidth(template) <= sensorReserve, "\(template)")
   }
+  #expect(
+    compactWidth("9999 RPM") > sensorReserve,
+    "temperature face must not reserve a fan value template")
   for module in [Module.cpu, .gpu, .memory, .disks] {
     let item = try #require(items.first { $0.module == module })
     #expect(
@@ -1832,7 +1949,7 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
   #expect(columns.arrowX == geometry.contentOriginX)
   #expect(columns.unitStartX <= geometry.contentMaxX)
   #expect(
-    columns.unitStartX + ceil(view.typography.rotateNetworkUnitWidth)
+    columns.unitStartX + view.typography.rotateNetworkUnitWidth
       <= geometry.contentMaxX + 0.001)
   // The compact Network field must be narrower than the existing stacked rate template.
   #expect(

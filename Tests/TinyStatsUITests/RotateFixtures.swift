@@ -49,6 +49,7 @@ private func historyCurve(
         base: 620, amplitude: 260, phase: 1.4, ripple: 0.2, spikes: [17: 1_200])
     case .sensors:
       item.isTemperatureSensor = true
+      item.sensorKind = .temperature
       item.historyMaximum = 100
       item.values = historyCurve(base: 52, amplitude: 5, phase: 0.9, ripple: 0.1)
     case .battery:

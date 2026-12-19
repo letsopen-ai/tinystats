@@ -64,7 +64,7 @@ import TinyStatsCore
     networkInlineWidths = fonts.mapValues { Self.rateWidth($0) }
     rotateNetworkNumberFont = .monospacedDigitSystemFont(ofSize: 11, weight: textWeight)
     rotateNetworkUnitFont = .monospacedDigitSystemFont(ofSize: 7.5, weight: textWeight)
-    rotateNetworkArrowFont = .monospacedDigitSystemFont(ofSize: 8.5, weight: textWeight)
+    rotateNetworkArrowFont = .monospacedDigitSystemFont(ofSize: 8, weight: textWeight)
     rotateValueUnitFont = .monospacedDigitSystemFont(ofSize: 8, weight: textWeight)
     rotateNetworkArrowWidth = Self.maxWidth(["↑", "↓"], font: rotateNetworkArrowFont)
     rotateNetworkNumberWidth = Self.maxWidth(

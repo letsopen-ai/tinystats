@@ -43,7 +43,7 @@ func menuBarFontsUseSelectedWeightAtTheirExistingSizes(weight: MenuBarWeight) {
   #expect(
     typography.rotateNetworkUnitFont == .monospacedDigitSystemFont(ofSize: 7.5, weight: expected))
   #expect(
-    typography.rotateNetworkArrowFont == .monospacedDigitSystemFont(ofSize: 8.5, weight: expected))
+    typography.rotateNetworkArrowFont == .monospacedDigitSystemFont(ofSize: 8, weight: expected))
   #expect(typography.rotateValueUnitFont == .monospacedDigitSystemFont(ofSize: 8, weight: expected))
   for font in [typography.rotateNetworkNumberFont, typography.rotateNetworkUnitFont] {
     let widths = (0...9).map {

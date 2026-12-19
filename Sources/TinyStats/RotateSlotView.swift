@@ -315,8 +315,8 @@ struct RotateNetworkColumns: Equatable {
   static let iconSize: CGFloat = 17
   static let iconGap: CGFloat = 4
   static let leadingChromeWidth: CGFloat = iconColumnWidth + iconGap
-  static let trailingColumnWidth: CGFloat = 16
-  static let trailingGap: CGFloat = 3
+  static let trailingColumnWidth: CGFloat = 15
+  static let trailingGap: CGFloat = 2
   static let trailingChromeWidth: CGFloat = trailingGap + trailingColumnWidth
   static let networkArrowGap: CGFloat = 1
   static let networkNumberUnitGap: CGFloat = 1
@@ -326,7 +326,13 @@ struct RotateNetworkColumns: Equatable {
   static func faceGeometry(
     in rect: NSRect, contentReserveWidth: CGFloat, hasTrailingVisual: Bool
   ) -> RotateFaceGeometry {
-    let contentOriginX = rect.minX + iconColumnWidth + iconGap
+    // Center each face's compact cluster inside the fixed face area, keeping the rail
+    // fixed. The floor keeps the cluster origin on a whole point for crisp 1×/2×/3× text;
+    // the two margins then differ by at most one point.
+    let clusterWidth =
+      leadingChromeWidth + contentReserveWidth + (hasTrailingVisual ? trailingChromeWidth : 0)
+    let clusterOriginX = rect.minX + floor((rect.width - clusterWidth) / 2)
+    let contentOriginX = clusterOriginX + leadingChromeWidth
     let trailingBox: NSRect? =
       hasTrailingVisual
       ? .init(
@@ -334,7 +340,8 @@ struct RotateNetworkColumns: Equatable {
         width: trailingColumnWidth, height: rect.height)
       : nil
     return RotateFaceGeometry(
-      iconBox: .init(x: rect.minX, y: rect.minY, width: iconColumnWidth, height: rect.height),
+      iconBox: .init(
+        x: clusterOriginX, y: rect.minY, width: iconColumnWidth, height: rect.height),
       contentOriginX: contentOriginX,
       contentReserveWidth: contentReserveWidth,
       trailingBox: trailingBox,
@@ -396,8 +403,47 @@ struct RotateNetworkColumns: Equatable {
     return width
   }
 
-  private var sensorValueTemplateWidth: CGFloat {
-    ["100°C", "100°F", "9999 RPM"].map { ceil(compactValueWidth($0)) }.max() ?? 0
+  private static func resolvedSensorKind(for item: MenuBarReadout) -> SensorReading.Kind? {
+    if let kind = item.sensorKind { return kind }
+    if item.isTemperatureSensor { return .temperature }
+    switch item.label {
+    case "FAN": return .fan
+    case "PWR": return .power
+    case "VOLT": return .voltage
+    case "AMP", "CUR": return .current
+    case "CPU", "GPU", "TEMP": return .temperature
+    default: break
+    }
+    switch Self.splitValue(item.value).unit?.lowercased() {
+    case "rpm": return .fan
+    case "w": return .power
+    case "v": return .voltage
+    case "a": return .current
+    case "°", "°c", "°f": return .temperature
+    default: return nil
+    }
+  }
+
+  /// Sensor reservation follows the selected kind: temperature faces use temperature
+  /// templates, while fan/power/voltage/current faces reserve their own unit template.
+  /// An unknown kind falls back to the widest known non-temperature template only.
+  private func sensorValueTemplateWidth(for item: MenuBarReadout) -> CGFloat {
+    let templates: [String]
+    switch Self.resolvedSensorKind(for: item) {
+    case .temperature:
+      templates = ["100°C", "100°F", "-12°F"]
+    case .fan:
+      templates = ["9999 RPM", "1200 rpm"]
+    case .power:
+      templates = ["9999.9W", "1000 W", "6.8W"]
+    case .voltage:
+      templates = ["100.0V", "1.2V"]
+    case .current:
+      templates = ["100.0A", "2.4A"]
+    case nil:
+      templates = ["9999 RPM", "9999.9W", "100.0V", "100.0A"]
+    }
+    return templates.map { ceil(compactValueWidth($0)) }.max() ?? 0
   }
 
   private var networkFieldWidth: CGFloat {
@@ -479,8 +525,8 @@ struct RotateNetworkColumns: Equatable {
   private func contentReserveCacheKey(for item: MenuBarReadout) -> String {
     let clock = item.clock
     return [
-      item.module?.rawValue ?? "none", clock?.first.text ?? "",
-      clock?.second?.text ?? "",
+      item.module?.rawValue ?? "none", clock?.first.text ?? "", clock?.second?.text ?? "",
+      item.sensorKind?.rawValue ?? "", item.isTemperatureSensor ? "temperature" : "", item.label,
     ].joined(separator: "|")
   }
 
@@ -513,7 +559,7 @@ struct RotateNetworkColumns: Equatable {
       return networkFieldWidth
     case .sensors:
       let label = ceil(size("SENSOR", font: faceSmallFont).width)
-      return max(label, sensorValueTemplateWidth)
+      return max(label, sensorValueTemplateWidth(for: item))
     case .weather:
       return max(weatherLabelWidth, weatherValueTemplateWidth)
     case .clock:
