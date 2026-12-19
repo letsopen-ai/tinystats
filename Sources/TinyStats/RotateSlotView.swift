@@ -62,15 +62,17 @@ import TinyStatsCore
 struct RotateFaceGeometry: Equatable {
   let iconBox: NSRect
   let contentOriginX: CGFloat
-  /// Worst-case reserved text width for this face, independent of the current value.
-  let contentReserveWidth: CGFloat
+  /// Layout content width for this face: the reserved template for trailing-visual faces,
+  /// or the actual current label/value width for no-trailing faces (Weather/custom clocks/
+  /// Overview) so those visible clusters can center without resizing the fixed slot.
+  let contentWidth: CGFloat
   /// Tight trailing data-visual box immediately after the reserved content block, or nil
   /// for faces without a trailing visual (Weather, custom clocks, Overview, Battery).
   let trailingBox: NSRect?
   let labelCenterY: CGFloat
   let valueCenterY: CGFloat
 
-  var contentMaxX: CGFloat { contentOriginX + contentReserveWidth }
+  var contentMaxX: CGFloat { contentOriginX + contentWidth }
   var trailingRightEdge: CGFloat? { trailingBox?.maxX }
 
   static func lineHeight(for font: NSFont) -> CGFloat {
@@ -324,26 +326,26 @@ struct RotateNetworkColumns: Equatable {
   static let batteryReserveWidth: CGFloat = 48
 
   static func faceGeometry(
-    in rect: NSRect, contentReserveWidth: CGFloat, hasTrailingVisual: Bool
+    in rect: NSRect, contentWidth: CGFloat, hasTrailingVisual: Bool
   ) -> RotateFaceGeometry {
     // Center each face's compact cluster inside the fixed face area, keeping the rail
     // fixed. The floor keeps the cluster origin on a whole point for crisp 1×/2×/3× text;
     // the two margins then differ by at most one point.
     let clusterWidth =
-      leadingChromeWidth + contentReserveWidth + (hasTrailingVisual ? trailingChromeWidth : 0)
+      leadingChromeWidth + contentWidth + (hasTrailingVisual ? trailingChromeWidth : 0)
     let clusterOriginX = rect.minX + floor((rect.width - clusterWidth) / 2)
     let contentOriginX = clusterOriginX + leadingChromeWidth
     let trailingBox: NSRect? =
       hasTrailingVisual
       ? .init(
-        x: contentOriginX + contentReserveWidth + trailingGap, y: rect.minY,
+        x: contentOriginX + contentWidth + trailingGap, y: rect.minY,
         width: trailingColumnWidth, height: rect.height)
       : nil
     return RotateFaceGeometry(
       iconBox: .init(
         x: clusterOriginX, y: rect.minY, width: iconColumnWidth, height: rect.height),
       contentOriginX: contentOriginX,
-      contentReserveWidth: contentReserveWidth,
+      contentWidth: contentWidth,
       trailingBox: trailingBox,
       labelCenterY: rect.minY + rect.height * 0.75,
       valueCenterY: rect.minY + rect.height * 0.25)
@@ -431,19 +433,44 @@ struct RotateNetworkColumns: Equatable {
     let templates: [String]
     switch Self.resolvedSensorKind(for: item) {
     case .temperature:
-      templates = ["100°C", "100°F", "-12°F"]
+      // SensorReading.formatted(compact:) prints temperature as digits + degree only
+      // (`52°`, `126°`, `-12°`); reserve exactly those actual compact templates, not the
+      // wider C/F letter forms used by non-compact displays.
+      templates = ["100°", "-12°"]
     case .fan:
       templates = ["9999 RPM", "1200 rpm"]
     case .power:
-      templates = ["9999.9W", "1000 W", "6.8W"]
+      templates = ["9999.9 W", "1000 W", "6.8W"]
     case .voltage:
-      templates = ["100.0V", "1.2V"]
+      templates = ["100.0 V", "1.2V"]
     case .current:
-      templates = ["100.0A", "2.4A"]
+      templates = ["100.0 A", "2.4A"]
     case nil:
-      templates = ["9999 RPM", "9999.9W", "100.0V", "100.0A"]
+      templates = ["9999 RPM", "9999.9 W", "100.0 V", "100.0 A"]
     }
     return templates.map { ceil(compactValueWidth($0)) }.max() ?? 0
+  }
+
+  private func sensorLabelTemplateWidth(for item: MenuBarReadout) -> CGFloat {
+    var templates: [String]
+    switch Self.resolvedSensorKind(for: item) {
+    case .temperature:
+      templates = ["CPU", "GPU", "TEMP"]
+    case .fan:
+      templates = ["FAN"]
+    case .power:
+      templates = ["PWR"]
+    case .voltage:
+      templates = ["VOLT"]
+    case .current:
+      templates = ["AMP", "CUR"]
+    case nil:
+      templates = ["CPU", "GPU", "TEMP", "FAN", "PWR", "VOLT", "AMP", "CUR", "SENSOR"]
+    }
+    // Include the actual current label so an unavailable reading's `SENSOR` label fits
+    // without inflating available temperature faces with the widest missing label.
+    if !item.label.isEmpty { templates.append(item.label) }
+    return templates.map { ceil(size($0, font: faceSmallFont).width) }.max() ?? 0
   }
 
   private var networkFieldWidth: CGFloat {
@@ -558,8 +585,7 @@ struct RotateNetworkColumns: Equatable {
     case .network:
       return networkFieldWidth
     case .sensors:
-      let label = ceil(size("SENSOR", font: faceSmallFont).width)
-      return max(label, sensorValueTemplateWidth(for: item))
+      return max(sensorLabelTemplateWidth(for: item), sensorValueTemplateWidth(for: item))
     case .weather:
       return max(weatherLabelWidth, weatherValueTemplateWidth)
     case .clock:
@@ -591,9 +617,39 @@ struct RotateNetworkColumns: Equatable {
     }
   }
 
+  /// Layout content width used to center and place a face. Trailing-visual faces stay on
+  /// their reserved template so digits never jiggle; no-trailing faces (Weather, custom
+  /// clocks, Overview) center their actual visible label/value cluster instead.
+  func layoutContentWidth(for item: MenuBarReadout) -> CGFloat {
+    guard !hasTrailingVisual(for: item), let module = item.module else {
+      return contentReserveWidth(for: item)
+    }
+    switch module {
+    case .weather:
+      let label = ceil(size(item.label, font: faceSmallFont).width)
+      return max(label, ceil(compactValueWidth(item.value)))
+    case .clock:
+      if let clock = item.clock {
+        if let second = clock.second {
+          return max(
+            clockWidth(clock.first, font: faceNetworkFont, stacked: true),
+            clockWidth(second, font: faceNetworkFont, stacked: true))
+        }
+        return clockWidth(clock.first, font: faceClockFont, stacked: true)
+      }
+      return contentReserveWidth(for: item)
+    case .overview:
+      let label = ceil(size(item.label, font: faceSmallFont).width)
+      let value = ceil(size(item.value, font: faceValueFont).width)
+      return max(label, value)
+    default:
+      return contentReserveWidth(for: item)
+    }
+  }
+
   func faceGeometry(for item: MenuBarReadout, in rect: NSRect) -> RotateFaceGeometry {
     Self.faceGeometry(
-      in: rect, contentReserveWidth: contentReserveWidth(for: item),
+      in: rect, contentWidth: layoutContentWidth(for: item),
       hasTrailingVisual: hasTrailingVisual(for: item))
   }
 
@@ -1238,7 +1294,7 @@ struct RotateNetworkColumns: Equatable {
     let geometry = faceGeometry(for: item, in: rect)
     drawFaceIcon(Module.clock.symbol, in: geometry, color: valueColor)
     if let clock = item.clock {
-      let width = max(0, geometry.contentReserveWidth)
+      let width = max(0, geometry.contentWidth)
       if let second = clock.second {
         // Two-line custom content uses the smaller 10.5 pt stacked font and keeps both
         // row baselines inside the bar so descenders are never clipped at 22/24 pt.
