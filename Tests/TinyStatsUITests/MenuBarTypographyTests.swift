@@ -35,6 +35,25 @@ func menuBarFontsUseSelectedWeightAtTheirExistingSizes(weight: MenuBarWeight) {
       #expect(Set(widths).count == 1)
     }
   }
+  // Intelligent's compact rate/value typography keeps the selected weight and tabular
+  // digits while separating the prominent number from small legible units.
+  #expect(
+    typography.rotateNetworkNumberFont
+      == .monospacedDigitSystemFont(ofSize: 11, weight: expected))
+  #expect(
+    typography.rotateNetworkUnitFont == .monospacedDigitSystemFont(ofSize: 7.5, weight: expected))
+  #expect(
+    typography.rotateNetworkArrowFont == .monospacedDigitSystemFont(ofSize: 8, weight: expected))
+  #expect(typography.rotateValueUnitFont == .monospacedDigitSystemFont(ofSize: 8, weight: expected))
+  for font in [typography.rotateNetworkNumberFont, typography.rotateNetworkUnitFont] {
+    let widths = (0...9).map {
+      (String($0) as NSString).size(withAttributes: [.font: font]).width
+    }
+    #expect(Set(widths).count == 1)
+  }
+  #expect(typography.rotateNetworkArrowWidth > 0)
+  #expect(typography.rotateNetworkNumberWidth > 0)
+  #expect(typography.rotateNetworkUnitWidth > 0)
 }
 
 @Test(arguments: MenuBarWeight.allCases) @MainActor

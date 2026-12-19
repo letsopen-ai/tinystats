@@ -12,6 +12,9 @@ struct MenuBarReadout {
   /// Sensors: the selected metric is a temperature (0–120 °C gauge applies) rather than
   /// a fan/power/voltage/current reading. Never inferred from a missing value.
   var isTemperatureSensor = false
+  /// Sensors: the selected sensor's kind, used for stable per-face template reservation.
+  /// Kept from the last selected sensor key when the current reading is unavailable.
+  var sensorKind: SensorReading.Kind? = nil
   /// On battery at 20% or below: the Intelligent Power face never shows a fuller battery. Decided
   /// from the battery reading's power source, never from the charging state alone.
   var powerLowFace = false
@@ -71,6 +74,7 @@ struct MenuBarReadout {
     var progress: Double?
     var clockDial: ClockDialReading?
     var temperatureSensor = false
+    var sensorKind: SensorReading.Kind?
     var key: KeyPath<HistoryPoint, Double?>?
     switch module {
     case .cpu:
@@ -99,14 +103,20 @@ struct MenuBarReadout {
       if let sensor = s.sensor(for: settings.sensorKey) {
         label = sensor.menuLabel
         value = sensor.formatted(fahrenheit: settings.fahrenheit, compact: true)
+        sensorKind = sensor.kind
         if sensor.kind == .temperature {
           progress = sensor.value / 120 * 100
           temperatureSensor = true
         }
       } else {
-        label = "SENSOR"
-        temperatureSensor =
-          settings.sensorKey == "cpu" || settings.sensorKey.hasPrefix("T")
+        // Keep the selected kind visible and stable when the reading is temporarily
+        // missing: a short kind label avoids the wide generic SENSOR width so the fixed
+        // slot never grows/jumps on missing/return, and never reserves a fan's width on
+        // a temperature selection.
+        let missingKind = Self.inferredSensorKind(forKey: settings.sensorKey)
+        sensorKind = missingKind
+        temperatureSensor = missingKind == .temperature
+        label = Self.missingSensorLabel(for: missingKind)
       }
     case .battery:
       let reading = s.batteries.first
@@ -183,6 +193,7 @@ struct MenuBarReadout {
       batteryShowsValue: module == .battery && style == .battery
         && settings.batteryMenu.showIconValue,
       isTemperatureSensor: module == .sensors && temperatureSensor,
+      sensorKind: module == .sensors ? sensorKind : nil,
       powerLowFace: module == .battery && RotateBandEngine.powerUsesLowFace(s.batteries),
       progress: progress, historyMaximum: historyMaximum,
       values: values,
@@ -191,6 +202,29 @@ struct MenuBarReadout {
       coreKinds: module == .cpu ? s.cpu?.coreKinds ?? [] : [], isNetwork: module == .network,
       module: module, clockDial: clockDial)
   }
+  /// Kind inferred from the established SMC/IOReport key conventions for the selected
+  /// sensor. Used only to reserve a stable layout template while a reading is unavailable;
+  /// it never supplies a displayed value or unit.
+  static func missingSensorLabel(for kind: SensorReading.Kind?) -> String {
+    switch kind {
+    case .temperature: "TEMP"
+    case .fan: "FAN"
+    case .power: "PWR"
+    case .voltage: "VOLT"
+    case .current: "AMP"
+    case nil: "SENSOR"
+    }
+  }
+
+  static func inferredSensorKind(forKey key: String) -> SensorReading.Kind? {
+    if key == "cpu" || key.hasPrefix("T") { return .temperature }
+    if key.hasPrefix("F") { return .fan }
+    if key.hasPrefix("ioreport:") || key.hasPrefix("P") { return .power }
+    if key.hasPrefix("V") { return .voltage }
+    if key.hasPrefix("I") { return .current }
+    return nil
+  }
+
   private static func rate(_ value: Double?) -> String {
     guard let value, value.isFinite, value >= 0 else { return "—" }
     let units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"]
@@ -765,7 +799,7 @@ struct MenuBarReadout {
       in: Self.aspectFitSymbolTargetRect(naturalSize: image.size, in: rect, maxSide: size),
       color: color)
   }
-  private func drawHistory(
+  func drawHistory(
     _ values: [Double?], in rect: NSRect, domain: GraphDomain, color: NSColor, dashed: Bool = false
   ) {
     let path = NSBezierPath()

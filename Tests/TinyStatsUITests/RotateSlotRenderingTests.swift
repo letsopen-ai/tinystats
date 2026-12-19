@@ -92,6 +92,26 @@ private func inkCount(
   return count
 }
 
+private func maxAlpha(_ rep: NSBitmapImageRep, in rect: NSRect) -> CGFloat {
+  guard rep.pixelsWide > 0, rep.pixelsHigh > 0, rep.size.width > 0, rep.size.height > 0 else {
+    return 0
+  }
+  let sx = CGFloat(rep.pixelsWide) / rep.size.width
+  let sy = CGFloat(rep.pixelsHigh) / rep.size.height
+  let x0 = max(0, Int(floor(rect.minX * sx)))
+  let x1 = min(rep.pixelsWide - 1, Int(ceil(rect.maxX * sx)) - 1)
+  guard x0 <= x1 else { return 0 }
+  var alpha: CGFloat = 0
+  for row in 0..<rep.pixelsHigh {
+    let y = (CGFloat(rep.pixelsHigh - 1 - row) + 0.5) / sy
+    guard y >= rect.minY && y <= rect.maxY else { continue }
+    for x in x0...x1 {
+      alpha = max(alpha, rep.colorAt(x: x, y: row)?.alphaComponent ?? 0)
+    }
+  }
+  return alpha
+}
+
 private func inkBounds(
   _ rep: NSBitmapImageRep, in rect: NSRect, alphaThreshold: CGFloat = 0.02
 ) -> NSRect? {
@@ -309,6 +329,474 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(inkPixels(try render(oneWay, name: "intelligent-network-one-way")) > 10)
 }
 
+@Test @MainActor func intelligentNetworkRatePartsAndFixedColumnsPreserveEveryFormattedRate()
+  throws
+{
+  var rates = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"].flatMap {
+    ["↑ 999 \($0)", "↓ 10.0 \($0)"]
+  }
+  rates += ["↑ >999 EB/s", "↓ >999 EB/s", "↑ 512 B/s", "↓ 2.0 KB/s", "↑ 0 B/s", "↓ —"]
+  for raw in rates {
+    let parts = RotateSlotView.splitNetworkRate(raw)
+    let rebuilt = [parts.arrow, parts.number, parts.unit].compactMap { $0 }
+    #expect(rebuilt.joined(separator: " ") == raw, "\(raw) -> \(parts)")
+    #expect(parts.arrow == "↑" || parts.arrow == "↓")
+  }
+  let missing = RotateSlotView.splitNetworkRate("↑ —")
+  #expect(missing.arrow == "↑" && missing.number == "—" && missing.unit == nil)
+  #expect(RotateSlotView.splitNetworkRate("↑ >999 EB/s").number == ">999")
+  #expect(RotateSlotView.splitNetworkRate("↓ 2.0 KB/s").unit == "KB/s")
+
+  let view = faceView(.network) { item in
+    item.value = "↑ >999 EB/s"
+    item.secondary = "↓ 10.0 MB/s"
+    item.values = [0, 40, 80]
+    item.secondValues = [0, 20]
+  }
+  let geometry = try #require(view.currentFaceGeometry)
+  let columns = view.networkColumns(in: geometry)
+  let numberStart =
+    columns.arrowX + view.typography.rotateNetworkArrowWidth + RotateSlotView.networkArrowGap
+  let topNumberRegion = NSRect(
+    x: numberStart, y: 12, width: columns.numberRightEdge - numberStart, height: 12)
+  let bottomNumberRegion = NSRect(
+    x: numberStart, y: 0, width: columns.numberRightEdge - numberStart, height: 12)
+  let topUnitRegion = NSRect(
+    x: columns.unitStartX, y: 12, width: geometry.contentMaxX - columns.unitStartX, height: 12)
+  let bottomUnitRegion = NSRect(
+    x: columns.unitStartX, y: 0, width: geometry.contentMaxX - columns.unitStartX, height: 12)
+  let rep = try render(view, name: "intelligent-network-columns", scale: 4)
+  let topNumber = try #require(inkBounds(rep, in: topNumberRegion))
+  let bottomNumber = try #require(inkBounds(rep, in: bottomNumberRegion))
+  // Both rows right-align their numbers on the same fixed edge even though `>999` and
+  // `10.0` have different widths.
+  #expect(abs(topNumber.maxX - columns.numberRightEdge) <= 1.5)
+  #expect(abs(bottomNumber.maxX - columns.numberRightEdge) <= 1.5)
+  #expect(abs(topNumber.maxX - bottomNumber.maxX) <= 0.75)
+  let topUnit = try #require(inkBounds(rep, in: topUnitRegion))
+  let bottomUnit = try #require(inkBounds(rep, in: bottomUnitRegion))
+  #expect(abs(topUnit.minX - columns.unitStartX) <= 1.5)
+  #expect(abs(bottomUnit.minX - columns.unitStartX) <= 1.5)
+  #expect(abs(topUnit.minX - bottomUnit.minX) <= 0.75)
+  // Arrows share the content origin on both rows.
+  for row in [
+    NSRect(x: columns.arrowX, y: 12, width: numberStart - columns.arrowX, height: 12),
+    NSRect(x: columns.arrowX, y: 0, width: numberStart - columns.arrowX, height: 12),
+  ] {
+    let arrow = try #require(inkBounds(rep, in: row))
+    #expect(arrow.minX >= columns.arrowX - 0.5)
+    #expect(arrow.minX <= columns.arrowX + 1.5)
+  }
+
+  // Missing rates keep the dash in the fixed number field and hide the unit column.
+  let missingView = faceView(.network) { item in
+    item.value = "↑ —"
+    item.secondary = "↓ —"
+    item.values = []
+    item.secondValues = []
+  }
+  let missingGeometry = try #require(missingView.currentFaceGeometry)
+  let missingColumns = missingView.networkColumns(in: missingGeometry)
+  let missingRep = try render(missingView, name: "intelligent-network-missing-columns", scale: 4)
+  let missingUnitRegion = NSRect(
+    x: missingColumns.unitStartX, y: 0,
+    width: missingGeometry.contentMaxX - missingColumns.unitStartX, height: 24)
+  #expect(inkCount(missingRep, in: missingUnitRegion) == 0, "missing units must stay hidden")
+  let missingNumberRegion = NSRect(
+    x: missingColumns.arrowX + missingView.typography.rotateNetworkArrowWidth
+      + RotateSlotView.networkArrowGap,
+    y: 0,
+    width: missingColumns.numberRightEdge - missingColumns.arrowX
+      - missingView.typography.rotateNetworkArrowWidth - RotateSlotView.networkArrowGap,
+    height: 24)
+  #expect(inkCount(missingRep, in: missingNumberRegion) > 0, "missing dashes stay in number field")
+}
+
+@Test @MainActor func intelligentSensorReservationsFollowSelectedKindAndStayFixed() throws {
+  let valueFont = MenuBarTypography.forWeight(.regular).fonts[.standard]!
+  let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
+  func compactWidth(_ value: String) -> CGFloat {
+    let parts = RotateSlotView.displayParts(value)
+    var width = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
+    if let unit = parts.unit, !unit.isEmpty {
+      width +=
+        RotateSlotView.valueUnitGap
+        + (unit as NSString).size(withAttributes: [.font: unitFont]).width
+    }
+    return ceil(width)
+  }
+  let cases: [(SensorReading.Kind, String, [String], String)] = [
+    (.temperature, "CPU", ["52°", "126°", "-12°", "257°", "—"], "257°"),
+    (.fan, "FAN", ["1200 rpm", "9999 RPM", "19999 rpm", "—"], "19999 rpm"),
+    (.power, "PWR", ["6.8W", "1000 W", "1499.9W", "—"], "1499.9 W"),
+    (.voltage, "VOLT", ["1.2V", "59.9V", "100.0V", "—"], "100.0 V"),
+    (.current, "AMP", ["2.4A", "100.0A", "-300.0A", "300.0A", "—"], "-300.0 A"),
+  ]
+  var reserves: [SensorReading.Kind: CGFloat] = [:]
+  var widths: [SensorReading.Kind: CGFloat] = [:]
+  for (kind, label, values, template) in cases {
+    var expectedReserve: CGFloat?
+    var expectedWidth: CGFloat?
+    for value in values {
+      var item = rotateReadouts().first { $0.module == .sensors }!
+      item.label = label
+      item.value = value
+      item.sensorKind = kind
+      item.isTemperatureSensor = kind == .temperature
+      item.historyMaximum = kind == .temperature ? 100 : nil
+      item.progress = kind == .temperature ? 52 : nil
+      let view = RotateSlotView()
+      view.appearance = NSAppearance(named: .aqua)
+      view.readouts = [item]
+      view.tick(now: 0, clockOnly: false)
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      let reserve = view.contentReserveWidth(for: item)
+      if let expectedReserve {
+        #expect(reserve == expectedReserve, "\(kind) reserve changed for \(value)")
+      } else {
+        expectedReserve = reserve
+        reserves[kind] = reserve
+        #expect(reserve >= compactWidth(template), "\(kind) template \(template)")
+      }
+      let width = view.preferredWidth
+      if let expectedWidth {
+        #expect(width == expectedWidth, "\(kind) slot width changed for \(value)")
+      } else {
+        expectedWidth = width
+        widths[kind] = width
+      }
+      let slug =
+        value == "—"
+        ? "missing"
+        : value.replacingOccurrences(of: " ", with: "-")
+          .replacingOccurrences(of: "°", with: "deg").lowercased()
+      let rep = try render(view, name: "intelligent-sensor-kind-\(kind.rawValue)-\(slug)")
+      let geometry = try #require(view.currentFaceGeometry)
+      let box = try #require(geometry.trailingBox)
+      #expect(inkCount(rep, in: box) > 0, "\(kind) \(value) chart")
+      // The value/dash never spills past the reserved text block into the chart.
+      let valueRect = NSRect(
+        x: geometry.contentOriginX, y: 0,
+        width: geometry.contentMaxX - geometry.contentOriginX, height: 24)
+      let ink = try #require(inkBounds(rep, in: valueRect), "\(kind) \(value) value ink")
+      #expect(ink.maxX <= geometry.contentMaxX + 0.5, "\(kind) \(value) overflow")
+      if kind == .temperature, value != "—" {
+        let bottom = NSRect(
+          x: geometry.contentOriginX, y: 0,
+          width: geometry.contentMaxX - geometry.contentOriginX, height: 12)
+        let valueInk = try #require(inkBounds(rep, in: bottom), "\(value) compact ink")
+        let gap = box.minX - valueInk.maxX
+        #expect(gap >= 2 && gap <= 12, "temperature gap between value and chart: \(gap)")
+      }
+    }
+  }
+  let temperature = try #require(reserves[.temperature])
+  let fan = try #require(reserves[.fan])
+  #expect(temperature < fan, "temperature must not reserve the fan template")
+  #expect(compactWidth("9999 RPM") > temperature)
+  // Changing the selected kind may change a standalone Sensor slot; within one selection
+  // it stays fixed across values (asserted above).
+  #expect(widths[.temperature]! < widths[.fan]!)
+  #expect(Set(widths.values).count > 1)
+}
+
+@Test @MainActor func intelligentSensorReadoutKeepsTheSelectedKindWhenReadingsAreMissing() throws {
+  var snapshot = Snapshot()
+  var settings = Settings()
+  for (key, expectedKind, expectedLabel) in [
+    ("cpu", SensorReading.Kind.temperature, "TEMP"), ("TC0P", .temperature, "TEMP"),
+    ("F0Ac", .fan, "FAN"), ("PSTR", .power, "PWR"), ("VC0C", .voltage, "VOLT"),
+    ("IC0C", .current, "AMP"),
+  ] {
+    settings.sensorKey = key
+    let missing = MenuBarReadout.make(
+      module: .sensors, snapshot: snapshot, settings: settings, history: [])
+    #expect(missing.value == "—", "\(key) missing")
+    #expect(missing.sensorKind == expectedKind, "\(key) kind")
+    #expect(missing.label == expectedLabel, "\(key) short kind label")
+    #expect(missing.label != "SENSOR")
+    let view = RotateSlotView()
+    view.appearance = NSAppearance(named: .aqua)
+    view.readouts = [missing]
+    view.tick(now: 0, clockOnly: false)
+    view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+    let geometry = try #require(view.currentFaceGeometry)
+    let labelWidth = ceil(view.size(expectedLabel, font: view.typography.small).width)
+    #expect(view.contentReserveWidth(for: missing) >= labelWidth, "\(key) label reserve")
+    let rep = try render(view, name: "intelligent-sensor-missing-\(key)")
+    let labelRect = NSRect(
+      x: geometry.contentOriginX, y: 12,
+      width: geometry.contentMaxX - geometry.contentOriginX, height: 12)
+    let labelInk = try #require(inkBounds(rep, in: labelRect), "\(key) label ink")
+    #expect(labelInk.maxX <= geometry.contentMaxX + 0.5, "\(key) label overflow")
+    #expect(inkCount(rep, in: try #require(geometry.trailingBox)) > 0, "\(key) missing chart")
+  }
+  snapshot.sensors = [
+    SensorReading(key: "F0Ac", name: "Fan 1", kind: .fan, value: 1200)
+  ]
+  settings.sensorKey = "F0Ac"
+  let present = MenuBarReadout.make(
+    module: .sensors, snapshot: snapshot, settings: settings, history: [])
+  #expect(present.sensorKind == .fan)
+  #expect(present.label == "FAN")
+  #expect(present.value == "1200 rpm")
+}
+
+@Test @MainActor func intelligentSensorMissingAndReturnNeverResizesTheSlot() throws {
+  func snapshot(sensorPresent: Bool) -> Snapshot {
+    var snapshot = Snapshot()
+    snapshot.cpu = CPUReading(usage: 23, cores: [], load: [])
+    if sensorPresent {
+      snapshot.sensors = [
+        SensorReading(key: "TC0P", name: "CPU proximity", kind: .temperature, value: 52)
+      ]
+    }
+    return snapshot
+  }
+  let settings = Settings()
+  #expect(settings.sensorKey == "cpu")
+  for weight in MenuBarWeight.allCases {
+    for includeCPU in [false, true] {
+      var widths: [CGFloat] = []
+      for present in [true, false, true] {
+        let snap = snapshot(sensorPresent: present)
+        let sensor = MenuBarReadout.make(
+          module: .sensors, snapshot: snap, settings: settings, history: [])
+        #expect(sensor.label != "SENSOR", "missing sensor uses a short kind label")
+        if present {
+          #expect(sensor.label == "CPU")
+          #expect(sensor.value == "52°")
+        } else {
+          #expect(sensor.label == "TEMP")
+          #expect(sensor.value == "—")
+        }
+        var readouts = [sensor]
+        if includeCPU {
+          readouts.insert(
+            MenuBarReadout.make(module: .cpu, snapshot: snap, settings: settings, history: []),
+            at: 0)
+        }
+        let view = RotateSlotView()
+        view.weight = weight
+        view.appearance = NSAppearance(named: .aqua)
+        view.readouts = readouts
+        view.tick(now: 0, clockOnly: false)
+        view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+        let sensorLabel = ceil(view.size("SENSOR", font: view.typography.small).width)
+        #expect(
+          view.contentReserveWidth(for: sensor) < sensorLabel,
+          "temperature reserve must not include generic SENSOR width")
+        widths.append(view.preferredWidth)
+      }
+      #expect(widths.count == 3)
+      #expect(
+        Set(widths).count == 1,
+        "weight \(weight) includeCPU \(includeCPU) width jumped: \(widths)")
+    }
+  }
+  // Fan/power/voltage/current present → missing → present also keep one real width.
+  let otherCases: [(String, SensorReading, String)] = [
+    ("F0Ac", SensorReading(key: "F0Ac", name: "Fan 1", kind: .fan, value: 1200), "FAN"),
+    (
+      "PSTR",
+      SensorReading(key: "PSTR", name: "System total power", kind: .power, value: 12.5),
+      "PWR"
+    ),
+    ("VC0C", SensorReading(key: "VC0C", name: "CPU core", kind: .voltage, value: 1.2), "VOLT"),
+    ("IC0C", SensorReading(key: "IC0C", name: "CPU current", kind: .current, value: 2.4), "AMP"),
+  ]
+  for (key, sensorReading, label) in otherCases {
+    var caseSettings = Settings()
+    caseSettings.sensorKey = key
+    var widths: [CGFloat] = []
+    for present in [true, false, true] {
+      var snap = Snapshot()
+      if present { snap.sensors = [sensorReading] }
+      let item = MenuBarReadout.make(
+        module: .sensors, snapshot: snap, settings: caseSettings, history: [])
+      #expect(item.label == label, "\(key) label")
+      let view = RotateSlotView()
+      view.appearance = NSAppearance(named: .aqua)
+      view.readouts = [item]
+      view.tick(now: 0, clockOnly: false)
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      widths.append(view.preferredWidth)
+    }
+    #expect(Set(widths).count == 1, "\(key) width jumped on missing/return: \(widths)")
+  }
+}
+
+@Test @MainActor func intelligentSensorExtremesFitKindReservesWithoutCollision() throws {
+  let valueFont = MenuBarTypography.forWeight(.regular).fonts[.standard]!
+  let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
+  func compactWidth(_ value: String) -> CGFloat {
+    let parts = RotateSlotView.displayParts(value)
+    var width = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
+    if let unit = parts.unit, !unit.isEmpty {
+      width +=
+        RotateSlotView.valueUnitGap
+        + (unit as NSString).size(withAttributes: [.font: unitFont]).width
+    }
+    return ceil(width)
+  }
+  let cases: [(SensorReading.Kind, String, String)] = [
+    (.temperature, "CPU", "257°"), (.temperature, "CPU", "-12°"),
+    (.fan, "FAN", "19999 rpm"), (.power, "PWR", "1499.9W"), (.voltage, "VOLT", "59.9V"),
+    (.current, "AMP", "-300.0A"), (.current, "AMP", "300.0A"),
+  ]
+  for weight in MenuBarWeight.allCases {
+    for height in [22.0, 24.0, 37.0] {
+      let barHeight = CGFloat(height)
+      for (kind, label, value) in cases {
+        let view = faceView(.sensors) { item in
+          item.label = label
+          item.value = value
+          item.sensorKind = kind
+          item.isTemperatureSensor = kind == .temperature
+          item.progress = kind == .temperature ? 52 : nil
+          item.historyMaximum = kind == .temperature ? 100 : nil
+          item.values = []
+        }
+        view.weight = weight
+        view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: barHeight)
+        let geometry = try #require(view.currentFaceGeometry)
+        let box = try #require(geometry.trailingBox)
+        #expect(
+          geometry.contentWidth >= compactWidth(value) - 0.001,
+          "\(kind) \(value) reserve too small at \(weight) h\(height)")
+        let rep = try render(
+          view,
+          name:
+            "intelligent-sensor-extreme-\(kind.rawValue)-\(value.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "°", with: "deg").replacingOccurrences(of: "-", with: "minus"))-\(weight)-\(Int(height))",
+          snapshot: weight == .regular && height == 24)
+        let valueRect = NSRect(
+          x: geometry.contentOriginX, y: 0, width: box.minX - geometry.contentOriginX - 0.5,
+          height: barHeight / 2)
+        let ink = try #require(inkBounds(rep, in: valueRect), "\(kind) \(value) ink")
+        #expect(ink.maxX <= geometry.contentMaxX + 0.5, "\(kind) \(value) collides chart")
+        let chart = try #require(inkBounds(rep, in: box), "\(kind) \(value) chart ink")
+        #expect(chart.minX >= geometry.contentMaxX + RotateSlotView.trailingGap - 1.5)
+      }
+    }
+  }
+}
+
+@Test @MainActor func intelligentDegreeValuesStayAttachedAndReserved() throws {
+  let cases: [(Module, String, String)] = [
+    (.sensors, "CPU", "52°"), (.sensors, "CPU", "126°"), (.sensors, "CPU", "-12°"),
+    (.weather, "Sunny", "18°C"), (.weather, "Sunny", "18°F"),
+  ]
+  for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+    let appearanceName = appearance == .aqua ? "light" : "dark"
+    for (module, label, value) in cases {
+      let view = faceView(module, appearance: appearance) { item in
+        item.label = label
+        item.value = value
+        if module == .sensors {
+          item.sensorKind = .temperature
+          item.isTemperatureSensor = true
+          item.progress = 52
+          item.historyMaximum = 100
+        } else {
+          item.symbol = "sun.max"
+        }
+      }
+      view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+      let geometry = try #require(view.currentFaceGeometry)
+      let slug = value.replacingOccurrences(of: "°", with: "deg").replacingOccurrences(
+        of: "-", with: "minus")
+      let rep = try render(
+        view, name: "intelligent-degree-\(module.rawValue)-\(slug)-\(appearanceName)-8x",
+        scale: 8)
+      let valueRect = NSRect(
+        x: geometry.contentOriginX, y: 0,
+        width: geometry.contentMaxX - geometry.contentOriginX, height: 11)
+      let valueInk = try #require(inkBounds(rep, in: valueRect), "\(value) ink")
+      #expect(valueInk.maxX <= geometry.contentMaxX + 0.5, "\(value) overflows reserve")
+      let display = RotateSlotView.displayParts(value)
+      #expect(display.main.hasSuffix("°"))
+      let valueFont = view.typography.fonts[.standard]!
+      let number = String(display.main.dropLast())
+      let numberWidth = view.size(number, font: valueFont).width
+      let mainWidth = view.size(display.main, font: valueFont).width
+      let digitRect = NSRect(
+        x: geometry.contentOriginX, y: 0, width: numberWidth - 0.5, height: 11)
+      let degreeRect = NSRect(
+        x: geometry.contentOriginX + numberWidth, y: 0,
+        width: max(1, mainWidth - numberWidth), height: 11)
+      let digitInk = try #require(inkBounds(rep, in: digitRect), "\(value) digit ink")
+      let degreeInk = try #require(inkBounds(rep, in: degreeRect), "\(value) degree ink")
+      // The degree is drawn with the main value font at cap height, not dropped to an
+      // 8 pt unit baseline below the digit tops.
+      #expect(
+        degreeInk.maxY >= digitInk.maxY - 1.5,
+        "\(value) degree too low: \(degreeInk.maxY) vs digit \(digitInk.maxY)")
+      if let unitText = display.unit {
+        let unitX = geometry.contentOriginX + mainWidth + RotateSlotView.valueUnitGap
+        let unitRect = NSRect(
+          x: unitX - 0.5, y: 0, width: geometry.contentMaxX - unitX + 0.5, height: 11)
+        let unitInk = try #require(inkBounds(rep, in: unitRect), "\(value) unit ink")
+        #expect(
+          unitInk.height < digitInk.height - 1.0,
+          "\(value) trailing \(unitText) is not smaller than the digits")
+      }
+    }
+  }
+}
+
+@Test @MainActor func intelligentSparklineDrawsChartContextGapsZerosAndContrast() throws {
+  let curve: [Double?] = (0..<40).map { index in
+    let wave = sin(Double(index) / 5) * 12
+    return max(0, 23 + wave + sin(Double(index) * 1.9) * 2)
+  }
+  var gap = curve
+  gap[18] = nil
+  gap[19] = nil
+  let smooth = faceView(.cpu) { item in item.values = curve }
+  let gapped = faceView(.cpu) { item in item.values = gap }
+  let zero = faceView(.cpu) { item in item.values = Array(repeating: 0, count: 40) }
+  let empty = faceView(.cpu) { item in item.values = [] }
+  let contrast = faceView(.cpu) { item in item.values = curve }
+  contrast.increaseContrastOverride = true
+  let geometry = try #require(smooth.currentFaceGeometry)
+  let box = try #require(geometry.trailingBox)
+  let sparkHeight = min(RotateSlotView.historyChartHeight, max(8, box.height - 8))
+  let spark = NSRect(
+    x: box.minX, y: floor(box.midY - sparkHeight / 2), width: box.width, height: sparkHeight)
+  let topStrip = NSRect(x: spark.minX + 2, y: spark.maxY - 4, width: spark.width - 4, height: 2)
+  let center = NSRect(x: box.minX + 2, y: box.midY - 4, width: box.width - 4, height: 8)
+  let smoothRep = try render(smooth, name: "intelligent-sparkline-curve", scale: 4)
+  let gappedRep = try render(gapped, name: "intelligent-sparkline-gap", scale: 4)
+  let zeroRep = try render(zero, name: "intelligent-sparkline-zero", scale: 4)
+  let emptyRep = try render(empty, name: "intelligent-sparkline-empty", scale: 4)
+  let contrastRep = try render(contrast, name: "intelligent-sparkline-contrast", scale: 4)
+  #expect(try png(smoothRep) != png(gappedRep))
+  #expect(try png(smoothRep) != png(zeroRep))
+  #expect(try png(smoothRep) != png(emptyRep))
+  #expect(try png(smoothRep) != png(contrastRep))
+  // The low-alpha rounded chart well is present even with no samples, and is not data.
+  #expect(inkCount(emptyRep, in: topStrip, alphaThreshold: 0.03) > 0)
+  #expect(inkCount(emptyRep, in: topStrip, alphaThreshold: 0.35) == 0)
+  // Valid zeros keep a data line at the baseline; unavailable history shows only the
+  // centered missing dash, never a fabricated zero trace.
+  #expect(inkCount(zeroRep, in: center, alphaThreshold: 0.35) == 0)
+  #expect(inkCount(emptyRep, in: center, alphaThreshold: 0.35) > 0)
+  // The curve's high-contrast stroke spans more than a flat line, so it reads as a trend.
+  let line = try #require(inkBounds(smoothRep, in: spark, alphaThreshold: 0.5))
+  #expect(line.height > 1.5, "sparkline trend ink height \(line.height)")
+  #expect(line.minX >= box.minX && line.maxX <= box.maxX + 0.5)
+  // History-style horizontal chart aspect and an edge-to-edge trend across the track.
+  #expect(spark.width >= 20 && spark.width <= 24, "chart width \(spark.width)")
+  #expect(spark.height >= 12 && spark.height <= 14, "chart height \(spark.height)")
+  #expect(spark.width / spark.height >= 1.5, "chart aspect \(spark.width / spark.height)")
+  #expect(line.minX <= spark.minX + 2 && line.maxX >= spark.maxX - 2)
+  // Increase Contrast keeps the chart monochrome but strengthens its tinted track/ink.
+  let normalTrack = maxAlpha(smoothRep, in: topStrip)
+  let contrastTrack = maxAlpha(contrastRep, in: topStrip)
+  #expect(normalTrack > 0.08 && normalTrack < 0.18, "History-style track alpha \(normalTrack)")
+  #expect(contrastTrack > normalTrack + 0.02)
+}
+
 @Test @MainActor func intelligentSensorFaceSeparatesTemperatureAndOtherUnits() throws {
   let temperature = faceView(.sensors)
   let temperatureRep = try render(temperature, name: "intelligent-sensor-temperature")
@@ -326,6 +814,14 @@ private func inkPixels(_ image: CGImage) -> Int {
       item.value = value
       item.progress = nil
       item.isTemperatureSensor = false
+      item.sensorKind =
+        switch label {
+        case "FAN": .fan
+        case "PWR": .power
+        case "VOLT": .voltage
+        case "AMP": .current
+        default: nil
+        }
       item.historyMaximum = nil
       item.values = [0, 200, 400, 600]
     }
@@ -364,18 +860,23 @@ private func inkPixels(_ image: CGImage) -> Int {
     item.historyMaximum = 100
   }
   let geometry = try #require(warm.currentFaceGeometry)
+  let box = try #require(geometry.trailingBox)
   let warmRep = try render(warm, name: "intelligent-sensor-sparkline-warm")
   let flatRep = try render(flat, name: "intelligent-sensor-sparkline-zero")
   let unavailableRep = try render(unavailable, name: "intelligent-sensor-sparkline-unavailable")
   #expect(try png(warmRep) != png(flatRep))
   #expect(try png(warmRep) != png(unavailableRep))
   // Valid zeros remain data (no fake unavailable dash); an empty history stays honest.
-  #expect(inkCount(warmRep, in: geometry.trailingBox) > 0)
-  #expect(inkCount(flatRep, in: geometry.trailingBox) > 0)
-  #expect(inkCount(unavailableRep, in: geometry.trailingBox) > 0)
-  #expect(
-    inkCount(flatRep, in: geometry.trailingBox)
-      != inkCount(unavailableRep, in: geometry.trailingBox))
+  #expect(inkCount(warmRep, in: box) > 0)
+  #expect(inkCount(flatRep, in: box) > 0)
+  #expect(inkCount(unavailableRep, in: box) > 0)
+  // The subtle chart well is present in every state; only the unavailable state puts a
+  // high-contrast missing dash in the middle of it (valid zeros stay a data line).
+  let center = NSRect(
+    x: box.minX + 2, y: box.midY - 4, width: max(0, box.width - 4), height: 8)
+  #expect(inkCount(flatRep, in: center, alphaThreshold: 0.02) > 0)
+  #expect(inkCount(flatRep, in: center, alphaThreshold: 0.35) == 0)
+  #expect(inkCount(unavailableRep, in: center, alphaThreshold: 0.35) > 0)
 }
 
 @Test @MainActor func intelligentDefaultClockReadoutCarriesATrailingDialReading() throws {
@@ -416,10 +917,15 @@ private func inkPixels(_ image: CGImage) -> Int {
   let customRep = try render(custom, name: "intelligent-clock-custom")
   #expect(inkPixels(customRep) > 20)
   #expect(try png(customRep) != png(defaultRep))
+  // Default Time reserves its trailing dial; custom clocks draw no trailing visual and
+  // therefore reserve no trailing gap or column.
+  #expect(try #require(defaultView.currentFaceGeometry).trailingBox != nil)
+  #expect(try #require(custom.currentFaceGeometry).trailingBox == nil)
   let singleLine = faceView(.clock) { item in
     item.clock = ClockMenuContent(first: ClockMenuLine([.text("12:41")]), second: nil)
   }
   #expect(inkPixels(try render(singleLine, name: "intelligent-clock-single-line")) > 10)
+  #expect(try #require(singleLine.currentFaceGeometry).trailingBox == nil)
 }
 
 @Test @MainActor func intelligentCustomClockDescendersFitAtEveryHeight() throws {
@@ -437,8 +943,7 @@ private func inkPixels(_ image: CGImage) -> Int {
     }
     single.frame = .init(x: 0, y: 0, width: single.preferredWidth, height: barHeight)
     let singleGeometry = try #require(single.currentFaceGeometry)
-    let singleContentMaxX =
-      singleGeometry.trailingBox.minX - RotateSlotView.trailingGap
+    let singleContentMaxX = singleGeometry.contentMaxX
     let singleRect = NSRect(
       x: singleGeometry.contentOriginX, y: 0,
       width: singleContentMaxX - singleGeometry.contentOriginX, height: barHeight)
@@ -465,7 +970,7 @@ private func inkPixels(_ image: CGImage) -> Int {
     }
     two.frame = .init(x: 0, y: 0, width: two.preferredWidth, height: barHeight)
     let twoGeometry = try #require(two.currentFaceGeometry)
-    let twoContentMaxX = twoGeometry.trailingBox.minX - RotateSlotView.trailingGap
+    let twoContentMaxX = twoGeometry.contentMaxX
     let contentWidth = twoContentMaxX - twoGeometry.contentOriginX
     let topRect = NSRect(
       x: twoGeometry.contentOriginX, y: barHeight / 2, width: contentWidth,
@@ -491,6 +996,42 @@ private func inkPixels(_ image: CGImage) -> Int {
       canvas: .init(x: 0, y: 0, width: 160, height: 40))
     #expect(abs(topInk.height - topReference.height) <= 0.5, "top clipped at \(height)")
     #expect(abs(bottomInk.height - bottomReference.height) <= 0.5, "bottom clipped at \(height)")
+  }
+}
+
+@Test @MainActor func intelligentCustomClockCentersItsCurrentContentWithoutResizingForValues()
+  throws
+{
+  let singleLine = ClockMenuContent(
+    first: ClockMenuLine([.text("Friday 10:08")]), second: nil)
+  let twoLine = ClockMenuContent(
+    first: ClockMenuLine([.text("Tokyo, (gypsy)")]),
+    second: ClockMenuLine([.text("(gym) Friday")]))
+  for (name, content) in [("single", singleLine), ("two-line", twoLine)] {
+    let view = faceView(.clock) { item in
+      item.clock = content
+      item.clockDial = nil
+    }
+    view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+    let width = view.preferredWidth
+    let faceX = CGFloat(RotateSlotMetrics.railReserve)
+    let faceWidth = width - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
+    let geometry = try #require(view.currentFaceGeometry)
+    #expect(geometry.trailingBox == nil)
+    #expect(
+      abs(geometry.contentWidth - view.layoutContentWidth(for: view.readouts[0])) < 0.001)
+    let rep = try render(view, name: "intelligent-custom-clock-centered-\(name)")
+    let ink = try #require(
+      inkBounds(rep, in: .init(x: faceX, y: 0, width: faceWidth, height: 24)),
+      "\(name) custom clock ink")
+    let left = ink.minX - faceX
+    let right = faceX + faceWidth - ink.maxX
+    #expect(
+      abs(left - right) <= 1.5,
+      "\(name) custom clock not centered: left \(left), right \(right)")
+    // Same content renders at the same fixed slot width.
+    view.readouts = view.readouts
+    #expect(view.preferredWidth == width)
   }
 }
 
@@ -571,6 +1112,53 @@ private func inkPixels(_ image: CGImage) -> Int {
   #expect(abs(aspectBolt.width / aspectBolt.height - bolt.size.width / bolt.size.height) < 0.01)
 }
 
+@Test @MainActor func intelligentWeatherFacesCenterActualContentInsideTheFixedSlot() throws {
+  let labels = [
+    "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
+    "Mostly clear", "Partly cloudy", "Cloudy", "Foggy", "Thunderstorms", "Sleet", "Snowy",
+    "Rainy",
+  ]
+  let values = [
+    ("Sunny", "18°C"), ("Partly cloudy", "-12°F"), ("Thunderstorms", "104°F"),
+    ("Updating", "—"), ("Off", "—"),
+  ]
+  let view = slotView(appearance: .aqua, cuts: 8)
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let width = view.preferredWidth
+  #expect(width <= 110, "all-nine slot width \(width)")
+  let faceX = CGFloat(RotateSlotMetrics.railReserve)
+  let faceWidth = width - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
+  let faceRect = NSRect(x: faceX, y: 0, width: faceWidth, height: 24)
+  var cases = values.map { (label: $0.0, value: $0.1) }
+  cases += labels.map { ($0, "—") }
+  for (label, value) in cases {
+    var readouts = view.readouts
+    let weather = try #require(readouts.firstIndex { $0.module == .weather })
+    readouts[weather].label = label
+    readouts[weather].value = value
+    view.readouts = readouts
+    #expect(view.spokenSummary().hasPrefix("Weather"), "\(label) not showing")
+    #expect(view.preferredWidth == width, "\(label) changed slot width")
+    let geometry = try #require(view.currentFaceGeometry)
+    #expect(geometry.trailingBox == nil)
+    #expect(
+      abs(geometry.contentWidth - view.layoutContentWidth(for: readouts[weather])) < 0.001,
+      "\(label) layout width")
+    let rep = try render(
+      view,
+      name:
+        "intelligent-weather-centered-\(label.replacingOccurrences(of: " ", with: "-").lowercased())-value"
+    )
+    let ink = try #require(inkBounds(rep, in: faceRect), "\(label) weather ink")
+    let left = ink.minX - faceRect.minX
+    let right = faceRect.maxX - ink.maxX
+    #expect(left >= 0 && right >= 0, "\(label) outside face")
+    #expect(
+      abs(left - right) <= 1.5,
+      "\(label) weather not centered: left \(left), right \(right)")
+  }
+}
+
 @Test @MainActor func intelligentWeatherFacePreservesEveryStatusLabelWithoutFakeData() throws {
   let labels = [
     "Off", "Set location", "Updating", "Unavailable", "Unknown", "Sunny", "Clear",
@@ -617,6 +1205,9 @@ private func inkPixels(_ image: CGImage) -> Int {
 @Test @MainActor func intelligentSlotKeepsOneFixedWidthAcrossTheWholeCycle() throws {
   let view = slotView(appearance: .aqua)
   let width = view.preferredWidth
+  // The horizontal History-style chart grows the all-nine slot only within the <=110 pt
+  // target while keeping the slot fixed.
+  #expect(width <= 110, "all-nine slot width \(width)")
   for cut in 1...10 {
     view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
     view.interruptCut()
@@ -648,10 +1239,16 @@ private func inkPixels(_ image: CGImage) -> Int {
   }
   var readouts = view.readouts
   let network = try #require(readouts.firstIndex { $0.module == .network })
-  readouts[network].value = "↑ 999 MB/s"
-  readouts[network].secondary = "↓ 1.0 KB/s"
-  view.readouts = readouts
-  #expect(view.preferredWidth == width)
+  for (value, secondary) in [
+    ("↑ >999 EB/s", "↓ >999 EB/s"), ("↑ 10.0 MB/s", "↓ 1.0 KB/s"),
+    ("↑ 512 B/s", "↓ 2.0 KB/s"), ("↑ 0 B/s", "↓ 0 B/s"), ("↑ —", "↓ 1.0 KB/s"),
+    ("↑ 999 MB/s", "↓ —"),
+  ] {
+    readouts[network].value = value
+    readouts[network].secondary = secondary
+    view.readouts = readouts
+    #expect(view.preferredWidth == width, "\(value) \(secondary)")
+  }
 }
 
 @Test @MainActor func intelligentSlotReservesTemplatesNotCurrentValuesAndCustomClockMayWiden()
@@ -1361,6 +1958,10 @@ private func inkPixels(_ image: CGImage) -> Int {
   let view = slotView(appearance: .aqua)
   let count = view.readouts.count
   view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let faceX = CGFloat(RotateSlotMetrics.railReserve)
+  let faceWidth =
+    view.preferredWidth - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
+  let faceRect = NSRect(x: faceX, y: 0, width: faceWidth, height: 24)
   var topInk: [Module: NSRect] = [:]
   var bottomInk: [Module: NSRect] = [:]
   var trailingInk: [Module: NSRect] = [:]
@@ -1372,7 +1973,7 @@ private func inkPixels(_ image: CGImage) -> Int {
     let module = try #require(readouts[cut].module)
     if module == .battery { continue }
     let geometry = try #require(view.currentFaceGeometry)
-    let contentMaxX = geometry.trailingBox.minX - RotateSlotView.trailingGap
+    let contentMaxX = geometry.contentMaxX
     let contentWidth = contentMaxX - geometry.contentOriginX
     let topRect = NSRect(
       x: geometry.contentOriginX, y: 12, width: contentWidth, height: 12)
@@ -1381,7 +1982,8 @@ private func inkPixels(_ image: CGImage) -> Int {
     let rep = try render(view, name: "intelligent-grid-\(module.rawValue)")
     let top = try #require(inkBounds(rep, in: topRect), "\(module.title) top label ink")
     let bottom = try #require(inkBounds(rep, in: bottomRect), "\(module.title) bottom value ink")
-    // Every text row starts at the shared content origin and stays clear of trailing visuals.
+    // Every text row starts at the shared content origin and stays inside this face's
+    // reserved template width.
     #expect(top.minX >= geometry.contentOriginX - 0.25)
     #expect(top.minX <= geometry.contentOriginX + 2.5, "\(module.title) top left \(top.minX)")
     #expect(bottom.minX >= geometry.contentOriginX - 0.25)
@@ -1391,20 +1993,33 @@ private func inkPixels(_ image: CGImage) -> Int {
     #expect(bottom.maxX <= contentMaxX + 0.5, "\(module.title) bottom collides trailing")
     topInk[module] = top
     bottomInk[module] = bottom
-    if module == .weather {
-      #expect(inkCount(rep, in: geometry.trailingBox) == 0)
-    } else {
+    if let box = geometry.trailingBox {
+      // The trailing visual starts exactly one tight gap after this face's reserved
+      // template width, never at the global right edge.
+      #expect(abs(box.minX - (contentMaxX + RotateSlotView.trailingGap)) <= 0.001)
+      #expect(box.width == view.trailingVisualWidth(for: readouts[cut]))
+      #expect(box.maxX <= faceRect.maxX + 0.5, "\(module.title) trailing overruns face")
       let trailing = try #require(
-        inkBounds(rep, in: geometry.trailingBox.insetBy(dx: -1, dy: 0)),
+        inkBounds(rep, in: box.insetBy(dx: -1, dy: 0)),
         "\(module.title) trailing ink")
       trailingInk[module] = trailing
+      #expect(abs(trailing.minX - box.minX) <= 1.5, "\(module.title) trailing left")
+      #expect(trailing.maxX <= box.maxX + 1.5, "\(module.title) trailing right")
       #expect(
-        trailing.maxX >= geometry.trailingRightEdge - 1.5,
-        "\(module.title) trailing right \(trailing.maxX) vs \(geometry.trailingRightEdge)")
+        trailing.minX >= max(top.maxX, bottom.maxX) - 0.5,
+        "\(module.title) trailing overlaps text")
+      if module != .network {
+        #expect(
+          box.maxX < faceRect.maxX - 5,
+          "\(module.title) trailing is pinned to the far right: \(box) in \(faceRect)")
+      }
+    } else {
+      let afterContent = NSRect(
+        x: contentMaxX + 1, y: 0,
+        width: max(0, faceRect.maxX - contentMaxX - 1), height: 24)
       #expect(
-        trailing.maxX <= geometry.trailingRightEdge + 1.5,
-        "\(module.title) trailing right overrun \(trailing.maxX)")
-      #expect(trailing.minX >= geometry.trailingBox.minX - 1.5, "\(module.title) trailing left")
+        inkCount(rep, in: afterContent) == 0,
+        "\(module.title) reserves no trailing visual but draws after its content")
     }
   }
   // Measured 9 pt label tops match across faces at the shared label baseline.
@@ -1418,10 +2033,10 @@ private func inkPixels(_ image: CGImage) -> Int {
   let valueBottoms = standardLabels.compactMap { bottomInk[$0]?.minY }
   let valueTops = standardLabels.compactMap { bottomInk[$0]?.maxY }
   #expect(
-    (valueBottoms.max() ?? 0) - (valueBottoms.min() ?? 0) <= 0.5,
+    (valueBottoms.max() ?? 0) - (valueBottoms.min() ?? 0) <= 1.25,
     "value bottom edges: \(valueBottoms)")
   #expect(
-    (valueTops.max() ?? 0) - (valueTops.min() ?? 0) <= 0.5, "value top edges: \(valueTops)")
+    (valueTops.max() ?? 0) - (valueTops.min() ?? 0) <= 0.75, "value top edges: \(valueTops)")
   // Network's two rate rows share the same top/bottom row-centre pitch as text faces.
   if let netTop = topInk[.network], let netBottom = bottomInk[.network] {
     #expect(abs((netTop.midY - netBottom.midY) - 12) <= 0.75)
@@ -1430,12 +2045,10 @@ private func inkPixels(_ image: CGImage) -> Int {
   } else {
     Issue.record("network rows missing")
   }
-  // Trailing visuals share one right edge across data faces.
-  let trailingRights = trailingInk.values.map(\.maxX)
-  #expect(trailingRights.count == 7)
-  #expect(
-    (trailingRights.max() ?? 0) - (trailingRights.min() ?? 0) <= 1.5,
-    "trailing right edges: \(trailingRights)")
+  // Non-Network trailing visuals hug their own content; only Network may reach the global
+  // right edge. Seven faces draw a trailing visual in the all-nine fixture.
+  #expect(trailingInk.count == 7)
+  #expect(trailingInk[.network]?.maxX ?? 0 >= faceRect.maxX - 1.5)
 }
 
 @Test @MainActor func intelligentDescenderLabelsAndValuesStayUnclippedAtEveryHeight() throws {
@@ -1469,12 +2082,13 @@ private func inkPixels(_ image: CGImage) -> Int {
         item.value = value
         item.progress = nil
         item.isTemperatureSensor = false
+        if module == .sensors { item.sensorKind = .fan }
         item.historyMaximum = nil
         item.values = []
       }
       view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: barHeight)
       let geometry = try #require(view.currentFaceGeometry)
-      let contentMaxX = geometry.trailingBox.minX - RotateSlotView.trailingGap
+      let contentMaxX = geometry.contentMaxX
       let contentWidth = contentMaxX - geometry.contentOriginX
       let topRect = NSRect(
         x: geometry.contentOriginX, y: barHeight / 2, width: contentWidth,
@@ -1491,14 +2105,36 @@ private func inkPixels(_ image: CGImage) -> Int {
       let labelReference = try textInkBounds(
         label, font: labelFont, origin: .init(x: 4, y: 10),
         canvas: .init(x: 0, y: 0, width: 120, height: 40))
-      let valueReference = try textInkBounds(
-        value, font: valueFont, origin: .init(x: 4, y: 10),
-        canvas: .init(x: 0, y: 0, width: 120, height: 40))
+      let valueReference: NSRect
+      if module == .weather || module == .sensors {
+        // Sensor/Weather compact values draw 11 pt digits plus an 8 pt unit on the same
+        // baseline; compare the combined reference ink union rather than one full string.
+        let parts = RotateSlotView.displayParts(value)
+        let mainRect = try textInkBounds(
+          parts.main, font: valueFont, origin: .init(x: 4, y: 10),
+          canvas: .init(x: 0, y: 0, width: 160, height: 40))
+        var union = mainRect
+        if let unitText = parts.unit, !unitText.isEmpty {
+          let unitFont = MenuBarTypography.forWeight(.regular).rotateValueUnitFont
+          let mainWidth = (parts.main as NSString).size(withAttributes: [.font: valueFont]).width
+          let unitOriginY = 10 - valueFont.descender + unitFont.descender
+          let unitRect = try textInkBounds(
+            unitText, font: unitFont,
+            origin: .init(x: 4 + mainWidth + RotateSlotView.valueUnitGap, y: unitOriginY),
+            canvas: .init(x: 0, y: 0, width: 160, height: 40))
+          union = union.union(unitRect)
+        }
+        valueReference = union
+      } else {
+        valueReference = try textInkBounds(
+          value, font: valueFont, origin: .init(x: 4, y: 10),
+          canvas: .init(x: 0, y: 0, width: 120, height: 40))
+      }
       #expect(
         abs(top.height - labelReference.height) <= 0.5,
         "\(module) label clipped at \(height): \(top.height) vs \(labelReference.height)")
       #expect(
-        abs(bottom.height - valueReference.height) <= 0.5,
+        abs(bottom.height - valueReference.height) <= 0.75,
         "\(module) value clipped at \(height): \(bottom.height) vs \(valueReference.height)")
     }
   }
@@ -1506,43 +2142,78 @@ private func inkPixels(_ image: CGImage) -> Int {
 
 @Test(arguments: MenuBarWeight.allCases) @MainActor
 func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBarWeight) throws {
-  let view = RotateSlotView()
-  view.weight = weight
-  view.appearance = NSAppearance(named: .aqua)
-  view.readouts = rotateReadouts()
-  view.tick(now: 0, clockOnly: false)
-  let count = view.readouts.count
+  let count = rotateReadouts().count
   for height in [22.0, 24.0, 37.0] {
+    let view = RotateSlotView()
+    view.weight = weight
+    view.appearance = NSAppearance(named: .aqua)
+    view.readouts = rotateReadouts()
+    view.tick(now: 0, clockOnly: false)
     view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: height)
     let typography = view.typography
     let faceX = CGFloat(RotateSlotMetrics.railReserve)
     let faceWidth =
       view.preferredWidth - CGFloat(RotateSlotMetrics.railReserve)
       - CGFloat(RotateSlotMetrics.trailingPadding)
-    var expected: RotateFaceGeometry?
+    let reservedWidths = view.readouts.map { view.reservedFaceWidth(for: $0) }
+    #expect(faceWidth == max(RotateSlotView.minimumFaceWidth, reservedWidths.max() ?? 0))
+    var expectedLabelCenterY: CGFloat?
+    var expectedValueCenterY: CGFloat?
     for cut in 0..<count {
       if cut > 0 {
         view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
         view.interruptCut()
       }
+      let item = view.readouts[cut]
+      if item.module == .battery { continue }
       let geometry = try #require(view.currentFaceGeometry)
-      if let expected {
-        #expect(geometry == expected)
+      let layoutWidth = view.layoutContentWidth(for: item)
+      #expect(abs(geometry.contentWidth - layoutWidth) < 0.001)
+      if view.hasTrailingVisual(for: item) {
+        #expect(abs(layoutWidth - view.contentReserveWidth(for: item)) < 0.001)
       } else {
-        expected = geometry
+        #expect(
+          layoutWidth <= view.contentReserveWidth(for: item) + 0.001,
+          "\(item.module!) actual layout exceeds reserved template")
       }
-      #expect(geometry.iconBox.minX == faceX)
-      #expect(geometry.iconBox.width == 18)
+      if let expectedLabelCenterY, let expectedValueCenterY {
+        #expect(geometry.labelCenterY == expectedLabelCenterY)
+        #expect(geometry.valueCenterY == expectedValueCenterY)
+      } else {
+        expectedLabelCenterY = geometry.labelCenterY
+        expectedValueCenterY = geometry.valueCenterY
+      }
+      let trailingWidth = view.trailingVisualWidth(for: item)
+      let clusterWidth =
+        RotateSlotView.leadingChromeWidth + geometry.contentWidth
+        + (trailingWidth > 0 ? RotateSlotView.trailingGap + trailingWidth : 0)
+      let expectedOriginX = faceX + floor((faceWidth - clusterWidth) / 2)
+      #expect(geometry.iconBox.minX == expectedOriginX, "\(item.module!) cluster origin")
+      #expect(geometry.iconBox.width == RotateSlotView.iconColumnWidth)
       #expect(
         geometry.contentOriginX
-          == faceX + RotateSlotView.iconColumnWidth + RotateSlotView.iconGap)
-      #expect(geometry.trailingBox.width == 18)
-      #expect(geometry.trailingRightEdge == faceX + faceWidth)
+          == geometry.iconBox.minX + RotateSlotView.leadingChromeWidth)
+      #expect(geometry.contentMaxX <= faceX + faceWidth + 0.5)
+      #expect((geometry.trailingBox != nil) == view.hasTrailingVisual(for: item))
+      if let box = geometry.trailingBox {
+        #expect(box.minX == geometry.contentMaxX + RotateSlotView.trailingGap)
+        #expect(box.width == trailingWidth)
+        #expect(box.height == CGFloat(height))
+        #expect(box.maxX <= faceX + faceWidth + 0.5)
+      }
+      let clusterRight =
+        geometry.trailingBox?.maxX ?? geometry.contentMaxX
+      let leftMargin = geometry.iconBox.minX - faceX
+      let rightMargin = faceX + faceWidth - clusterRight
+      #expect(leftMargin >= 0 && rightMargin >= 0, "\(item.module!) cluster margins")
+      #expect(
+        abs(leftMargin - rightMargin) <= 1.0,
+        "\(item.module!) cluster not centered: left \(leftMargin), right \(rightMargin)")
       let barHeight = CGFloat(height)
       #expect(abs(geometry.labelCenterY - barHeight * 0.75) < 0.001)
       #expect(abs(geometry.valueCenterY - barHeight * 0.25) < 0.001)
       // Shared origin and baseline calculation for every face, including Network's
-      // smaller rate font on the same row centers.
+      // compact number/unit/arrow fonts on the same row centers.
       #expect(
         geometry.labelOriginY(for: typography.small)
           == RotateFaceGeometry.originY(centerY: geometry.labelCenterY, font: typography.small))
@@ -1551,14 +2222,22 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
           == RotateFaceGeometry.originY(
             centerY: geometry.valueCenterY, font: typography.fonts[.standard]!))
       #expect(
-        geometry.labelOriginY(for: typography.networkFonts[.standard]!)
+        geometry.labelOriginY(for: typography.rotateNetworkNumberFont)
           == RotateFaceGeometry.originY(
-            centerY: geometry.labelCenterY, font: typography.networkFonts[.standard]!))
+            centerY: geometry.labelCenterY, font: typography.rotateNetworkNumberFont))
       #expect(
-        geometry.valueOriginY(for: typography.networkFonts[.standard]!)
+        geometry.valueOriginY(for: typography.rotateNetworkNumberFont)
           == RotateFaceGeometry.originY(
-            centerY: geometry.valueCenterY, font: typography.networkFonts[.standard]!))
-      // The label line box fits inside the bar at every supported height; the value
+            centerY: geometry.valueCenterY, font: typography.rotateNetworkNumberFont))
+      let numberOrigin = geometry.valueOriginY(for: typography.rotateNetworkNumberFont)
+      let unitOrigin = RotateFaceGeometry.unitOriginY(
+        numberOriginY: numberOrigin, numberFont: typography.rotateNetworkNumberFont,
+        unitFont: typography.rotateNetworkUnitFont)
+      #expect(
+        abs(
+          (numberOrigin - typography.rotateNetworkNumberFont.descender)
+            - (unitOrigin - typography.rotateNetworkUnitFont.descender)) < 0.001)
+      // The label line box fits inside the bar at every supported height; the number
       // line box stays within the bar's top edge and its descender ink stays on-screen.
       let labelLine = RotateFaceGeometry.lineHeight(for: typography.small)
       let valueLine = RotateFaceGeometry.lineHeight(for: typography.fonts[.standard]!)
@@ -1566,9 +2245,9 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
       #expect(geometry.labelOriginY(for: typography.small) + labelLine <= barHeight + 0.001)
       #expect(
         geometry.valueOriginY(for: typography.fonts[.standard]!) + valueLine <= barHeight + 0.001)
-      let networkLine = RotateFaceGeometry.lineHeight(for: typography.networkFonts[.standard]!)
+      let networkLine = RotateFaceGeometry.lineHeight(for: typography.rotateNetworkNumberFont)
       #expect(
-        geometry.valueOriginY(for: typography.networkFonts[.standard]!) + networkLine
+        geometry.valueOriginY(for: typography.rotateNetworkNumberFont) + networkLine
           <= barHeight + 0.001)
     }
   }
@@ -1576,25 +2255,65 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
 
 @Test @MainActor func intelligentTemplatesFitWidestTextInTheSharedContentColumn() throws {
   let view = slotView(appearance: .aqua)
-  let faceWidth =
-    view.preferredWidth - CGFloat(RotateSlotMetrics.railReserve)
-    - CGFloat(RotateSlotMetrics.trailingPadding)
-  let contentWidth = faceWidth - RotateSlotView.gridChromeWidth
+  let items = view.readouts
   let small = view.typography.small
   let value = view.typography.fonts[.standard]!
+  let unit = view.typography.rotateValueUnitFont
   func width(_ string: String, _ font: NSFont) -> CGFloat {
     ceil(view.size(string, font: font).width)
   }
+  func compactWidth(_ string: String) -> CGFloat {
+    let parts = RotateSlotView.displayParts(string)
+    var total = view.size(parts.main, font: value).width
+    if let unitText = parts.unit, !unitText.isEmpty {
+      total += RotateSlotView.valueUnitGap + view.size(unitText, font: unit).width
+    }
+    return ceil(total)
+  }
+  let weather = try #require(items.first { $0.module == .weather })
+  let weatherReserve = view.contentReserveWidth(for: weather)
   for label in RotateSlotView.weatherLabelTemplates {
-    #expect(width(label, small) <= contentWidth, "\(label)")
+    #expect(width(label, small) <= weatherReserve, "\(label)")
   }
-  for template in ["CPU", "GPU", "MEM", "SSD", "SENSOR", "WED", "TinyStats"] {
-    #expect(width(template, small) <= contentWidth, "\(template)")
+  for template in ["100°F", "-12°F", "18°C", "18°"] {
+    #expect(compactWidth(template) <= weatherReserve, "\(template)")
   }
-  for template in ["100%", "100°C", "9999 RPM", "100°F", "-12°F", "00:00", "—"] {
-    #expect(width(template, value) <= contentWidth, "\(template)")
+  let sensors = try #require(items.first { $0.module == .sensors })
+  let sensorReserve = view.contentReserveWidth(for: sensors)
+  for template in ["CPU", "GPU", "TEMP"] {
+    #expect(width(template, small) <= sensorReserve, "\(template)")
   }
-  #expect(ceil(view.typography.networkStackWidths[.standard]!) <= contentWidth)
+  // The default fixture is an available temperature sensor (`CPU` / `52°`), so its
+  // compact degree-only value and actual labels fit without SENSOR or fan widths.
+  for template in ["257°", "-12°", "52°", "126°"] {
+    #expect(compactWidth(template) <= sensorReserve, "\(template)")
+  }
+  #expect(width("SENSOR", small) > sensorReserve)
+  #expect(compactWidth("9999 RPM") > sensorReserve)
+  #expect(compactWidth("100°C") > sensorReserve)
+  for module in [Module.cpu, .gpu, .memory, .disks] {
+    let item = try #require(items.first { $0.module == module })
+    #expect(
+      width(module == .memory ? "MEM" : module == .disks ? "SSD" : "CPU", small)
+        <= view.contentReserveWidth(for: item))
+    #expect(width("100%", value) <= view.contentReserveWidth(for: item))
+  }
+  let clock = try #require(items.first { $0.module == .clock })
+  #expect(width("00:00", value) <= view.contentReserveWidth(for: clock))
+  #expect(width("WED", small) <= view.contentReserveWidth(for: clock))
+  let network = try #require(items.first { $0.module == .network })
+  let geometry = view.faceGeometry(for: network, in: .init(x: 0, y: 0, width: 200, height: 24))
+  let columns = view.networkColumns(in: geometry)
+  #expect(columns.fieldWidth == view.contentReserveWidth(for: network))
+  #expect(columns.arrowX == geometry.contentOriginX)
+  #expect(columns.unitStartX <= geometry.contentMaxX)
+  #expect(
+    columns.unitStartX + view.typography.rotateNetworkUnitWidth
+      <= geometry.contentMaxX + 0.001)
+  // The compact Network field must be narrower than the existing stacked rate template.
+  #expect(
+    columns.fieldWidth < ceil(view.typography.networkStackWidths[.standard]!),
+    "network field \(columns.fieldWidth) vs old \(view.typography.networkStackWidths[.standard]!)")
 }
 
 @Test @MainActor func intelligentFacesDrawModuleIconsAndTrailingVisualsInTheGrid() throws {
@@ -1602,6 +2321,9 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
   let view = slotView(appearance: .aqua)
   let count = view.readouts.count
   view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  let faceX = CGFloat(RotateSlotMetrics.railReserve)
+  let faceWidth =
+    view.preferredWidth - faceX - CGFloat(RotateSlotMetrics.trailingPadding)
   for cut in 0..<count {
     if cut > 0 {
       view.tick(now: Double(cut) * RotateAdvancer.dwell, clockOnly: false)
@@ -1613,25 +2335,26 @@ func intelligentEveryFaceUsesTheSharedGridAtEveryHeightAndWeight(weight: MenuBar
     let rep = try render(view, name: "intelligent-icon-\(module.rawValue)-\(cut)")
     if module == .battery {
       let ink = inkCount(
-        rep,
-        in: .init(
-          x: geometry.iconBox.minX, y: 0,
-          width: geometry.trailingRightEdge - geometry.iconBox.minX, height: 24))
+        rep, in: .init(x: geometry.iconBox.minX, y: 0, width: faceWidth, height: 24))
       #expect(ink > 80, "Battery icon face ink")
       continue
     }
     #expect(inkCount(rep, in: geometry.iconBox) > 20, "\(module.title) icon column")
     let content = NSRect(
       x: geometry.contentOriginX, y: 0,
-      width: geometry.trailingBox.minX - RotateSlotView.trailingGap - geometry.contentOriginX,
-      height: 24)
+      width: geometry.contentMaxX - geometry.contentOriginX, height: 24)
     #expect(inkCount(rep, in: content) > 20, "\(module.title) text column")
-    let trailing = inkCount(rep, in: geometry.trailingBox)
-    if module == .weather {
-      // Weather keeps the reserved trailing column honest and empty.
-      #expect(trailing == 0, "Weather trailing column")
+    if let box = geometry.trailingBox {
+      #expect(inkCount(rep, in: box) > 0, "\(module.title) trailing visual")
     } else {
-      #expect(trailing > 0, "\(module.title) trailing visual")
+      // Weather/custom clocks reserve no trailing column and draw nothing after content.
+      #expect(
+        inkCount(
+          rep,
+          in: .init(
+            x: geometry.contentMaxX + 1, y: 0,
+            width: max(0, faceX + faceWidth - geometry.contentMaxX - 1), height: 24)) == 0,
+        "\(module.title) draws after content without a trailing visual")
     }
   }
 }

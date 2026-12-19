@@ -47,6 +47,13 @@ import TinyStatsCore
       }
       result.progress = temperature ? 52 / 120 * 100 : nil
       result.isTemperatureSensor = temperature
+      result.sensorKind =
+        temperature
+        ? .temperature
+        : settings.sensorKey.hasPrefix("F")
+          ? .fan
+          : settings.sensorKey.hasPrefix("V")
+            ? .voltage : settings.sensorKey.hasPrefix("I") ? .current : .power
       result.historyMaximum = temperature ? 100 : nil
     case .battery:
       let state = batteryState ?? .draining
