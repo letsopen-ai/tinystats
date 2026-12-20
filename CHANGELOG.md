@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.41.0](https://github.com/letsopen-ai/tinystats/compare/v0.40.0...v0.41.0) (2026-12-20)
+
+
+### Features
+
+* **menu-bar:** restore pie and ring styles for Disk and Memory ([#63](https://github.com/letsopen-ai/tinystats/issues/63)) ([a62ef3a](https://github.com/letsopen-ai/tinystats/commit/a62ef3aa5a264694695a97dac36fa2609ab4417d)), closes [#61](https://github.com/letsopen-ai/tinystats/issues/61)
+
 # [0.40.0](https://github.com/letsopen-ai/tinystats/compare/v0.39.1...v0.40.0) (2026-12-20)
 
 
