@@ -4,7 +4,7 @@ TinyStats is an early-stage project working toward a lean, native alternative to
 
 ## What works today
 
-- Native CPU, GPU, memory, disk, network, sensor, battery and time monitoring with bounded history, top CPU/memory/disk processes, per-metric menu bar styles (text, graphs, gauges, custom clocks), pause and power-aware cadence.
+- Native CPU, GPU, memory, disk, network, sensor, battery and time monitoring with bounded history, top CPU/memory/disk processes, per-metric menu bar styles (text, graphs, per-core bars, battery icons, custom clocks), pause and power-aware cadence.
 - A resizable main window with detail pages, a searchable sensor browser, and a History window with numeric CSV export and optional bounded local checkpoints across restarts.
 - World clocks and custom menu bar clocks; optional Calendar agenda.
 - Read-only NVMe SMART health and ATA threshold status, Apple Silicon CPU-cluster/GPU frequencies and optional model-power sensors.

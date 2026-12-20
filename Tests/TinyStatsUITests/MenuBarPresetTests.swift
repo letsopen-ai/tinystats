@@ -23,7 +23,7 @@ import Testing
   let settings = try JSONDecoder().decode(
     Settings.self,
     from: Data(
-      #"{"readouts":["cpu","memory","network"],"styles":{"cpu":"horizontal","memory":"horizontal","network":"text","gpu":"ring"},"appearances":{"cpu":{"size":"compact"},"memory":{"size":"compact"},"network":{"size":"compact"}}}"#
+      #"{"readouts":["cpu","memory","network"],"styles":{"cpu":"cores","memory":"historyValue","network":"text","gpu":"text"},"appearances":{"cpu":{"size":"compact"},"memory":{"size":"compact"},"network":{"size":"compact"}}}"#
         .utf8))
   let controller = PreferencesController(
     settings: settings, interfaces: [], snapshot: Snapshot(), history: [], initialPage: .menuBar)
@@ -48,7 +48,7 @@ import Testing
     #expect(changed == expected)
     #expect(preview.renderers.count == (index == 0 ? 3 : 1))
     #expect(
-      preview.renderers.flatMap(\.readouts).map(\.style) == [.horizontal, .horizontal, .text])
+      preview.renderers.flatMap(\.readouts).map(\.style) == [.cores, .historyValue, .text])
     #expect(preview.renderers.flatMap(\.readouts).allSatisfy { $0.appearance.size == .compact })
     #expect(
       StatusItemController.groups(for: expected)
@@ -74,7 +74,7 @@ import Testing
   #expect(preview.renderers.count == 1)
   #expect(preview.renderers.first is RotateSlotView)
   #expect(
-    preview.renderers.flatMap(\.readouts).map(\.style) == [.horizontal, .horizontal, .text])
+    preview.renderers.flatMap(\.readouts).map(\.style) == [.cores, .historyValue, .text])
   #expect(StatusItemController.groups(for: try #require(changed)) == [[.cpu, .memory, .network]])
 }
 
@@ -140,9 +140,9 @@ import Testing
     layoutViews(root).compactMap { $0 as? MenuBarStylePicker }.first { $0.module == .cpu })
   var changed: Settings?
   controller.onChange = { changed = $0 }
-  picker.selectItem(withTitle: MenuBarStyle.ring.title)
+  picker.selectItem(withTitle: MenuBarStyle.cores.title)
   try layoutActivate(picker)
-  #expect(changed?.separateItems == false && changed?.style(for: .cpu) == .ring)
+  #expect(changed?.separateItems == false && changed?.style(for: .cpu) == .cores)
   #expect(layout.selectedSegment == 1)
   disclosure.performClick(nil)
   #expect(picker.isHiddenOrHasHiddenAncestor)

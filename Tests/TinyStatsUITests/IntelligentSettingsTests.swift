@@ -23,8 +23,8 @@ import Testing
   settings.layout = .rotate
   settings.readouts = [.cpu, .memory, .sensors, .battery, .clock]
   settings.styles = [
-    "cpu": .ring, "memory": .horizontal, "sensors": .history, "battery": .battery,
-    "clock": .ring,
+    "cpu": .cores, "memory": .historyValue, "sensors": .historyValue, "battery": .battery,
+    "clock": .text,
   ]
   settings.appearances = [
     "cpu": .init(size: .large, color: .automatic),
@@ -87,7 +87,7 @@ import Testing
   #expect(sensorHeader.bounds.height <= 38.5, "opened header height \(sensorHeader.bounds.height)")
   #expect(sensorHeader.bounds.contains(sensor.frame))
   // Standard live preview still carries the saved styles for when they are restored.
-  #expect(preview.renderers.flatMap(\.readouts).map(\.style).contains(.ring))
+  #expect(preview.renderers.flatMap(\.readouts).map(\.style).contains(.cores))
 
   // Leaving Intelligent restores the style editor and every saved choice untouched.
   var saved: Settings?
@@ -106,7 +106,7 @@ import Testing
   let cpuPicker = try #require(
     views.compactMap { $0 as? MenuBarStylePicker }.first { $0.module == .cpu })
   #expect(!cpuPicker.isHiddenOrHasHiddenAncestor)
-  #expect(cpuPicker.selectedStyle == .ring)
+  #expect(cpuPicker.selectedStyle == .cores)
   controller.selectStyleModule(.battery)
   root.layoutSubtreeIfNeeded()
   let batteryFormats = try #require(

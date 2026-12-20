@@ -32,19 +32,24 @@ private func menuBattery(external: Bool = false, charging: Bool = false, charged
     minutesRemaining: 250, cycles: nil, health: nil, watts: -8.4, fullyCharged: charged)
 }
 
-@Test @MainActor func batteryIconValueCaptionFollowsTheSettingStyleAndReadingAvailability() {
+@Test @MainActor func batteryIconStylesAlwaysOrNeverPrintThePercentage() {
   var settings = Settings()
   settings.styles["battery"] = .battery
   var snapshot = Snapshot()
   snapshot.batteries = [menuBattery()]
+  let printed = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(printed.style == .battery && printed.batteryIconCaption == "72")
+  settings.styles["battery"] = .batteryPlain
   let plain = MenuBarReadout.make(
     module: .battery, snapshot: snapshot, settings: settings, history: [])
-  #expect(plain.style == .battery && plain.batteryIconCaption == nil)
-  settings.batteryMenu.showIconValue = true
-  let captioned = MenuBarReadout.make(
+  #expect(plain.style == .batteryPlain && plain.batteryIconCaption == nil)
+  // The battery default prints the number without any extra setting.
+  settings.styles.removeValue(forKey: "battery")
+  let defaulted = MenuBarReadout.make(
     module: .battery, snapshot: snapshot, settings: settings, history: [])
-  #expect(captioned.batteryIconCaption == "72")
-  // A per-state text style keeps the caption out of the icon treatment.
+  #expect(defaulted.style == .battery && defaulted.batteryIconCaption == "72")
+  // A per-state text style keeps the icon treatment out of the readout.
   settings.batteryMenu.customizeStates = true
   settings.batteryMenu.draining = .init(format: .percentAndTime, style: .stacked)
   let text = MenuBarReadout.make(
@@ -67,8 +72,7 @@ private func menuBattery(external: Bool = false, charging: Bool = false, charged
   #expect(absent.batteryAbsent && absent.batteryIconCaption == nil)
 }
 
-@Test @MainActor
-func batteryIconValueSwitchFollowsStyleAvailabilityAndSavesThroughTheEditor() throws {
+@Test @MainActor func batteryFormatsWindowOffersBothIconStylesWithoutACaptionSwitch() throws {
   var settings = Settings()
   settings.readouts = [.battery]
   var snapshot = Snapshot()
@@ -78,35 +82,24 @@ func batteryIconValueSwitchFollowsStyleAvailabilityAndSavesThroughTheEditor() th
   editor.updateMenuBarContext(appearance: NSAppearance(named: .aqua), height: 22, paused: false)
   editor.showWindow(nil)
   let root = try #require(editor.window?.contentView)
-  let toggle = try #require(
-    batteryViews(root).compactMap { $0 as? SystemSettingSwitch }.first {
-      $0.title == "Show percentage in the Battery icon style"
+  #expect(
+    !batteryViews(root).compactMap { $0 as? SystemSettingSwitch }.contains {
+      $0.title.contains("percentage")
     })
-  // The default Stacked style has no icon to caption.
-  #expect(!toggle.isEnabled && toggle.state == .off)
-  var iconSettings = settings
-  iconSettings.styles["battery"] = .battery
-  editor.updateSettings(iconSettings)
-  #expect(toggle.isEnabled)
-  var saved: [BatteryMenuSettings] = []
-  editor.onChange = { saved.append($0) }
-  toggle.state = .on
-  try batteryAction(toggle)
-  #expect(saved.last?.showIconValue == true)
-  let preview = try #require(batteryViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
-  #expect(preview.renderers.first?.readouts.first?.batteryIconCaption == "72")
-  // A per-state battery icon also qualifies while presets are active.
-  var presetSettings = settings
-  presetSettings.batteryMenu.customizeStates = true
-  presetSettings.batteryMenu.draining = .init(format: .percent, style: .stacked)
-  presetSettings.batteryMenu.charging = .init(format: .percent, style: .stacked)
-  presetSettings.batteryMenu.charged = .init(format: .status, style: .stacked)
-  presetSettings.batteryMenu.externalPower = .init(format: .status, style: .stacked)
-  editor.updateSettings(presetSettings)
-  #expect(!toggle.isEnabled)
-  presetSettings.batteryMenu.externalPower = .init(format: .status, style: .battery)
-  editor.updateSettings(presetSettings)
-  #expect(toggle.isEnabled)
+  let switches = batteryViews(root).compactMap { $0 as? SystemSettingSwitch }.map(\.title)
+  #expect(switches == ["Use different displays for each power state"])
+  let pickers = batteryViews(root).compactMap { $0 as? MenuBarStylePicker }
+  #expect(pickers.count == BatteryMenuState.allCases.count)
+  for picker in pickers {
+    #expect(picker.styles == [.battery, .batteryPlain, .text, .stacked, .historyValue])
+    #expect(picker.tiles.map(\.style) == picker.styles)
+  }
+  // The default Power icon tile previews its percentage; the plain tile omits it.
+  let battery = try #require(pickers.first?.tiles.first { $0.style == .battery })
+  let plain = try #require(pickers.first?.tiles.first { $0.style == .batteryPlain })
+  #expect(battery.renderer.readouts.first?.batteryIconCaption == "72")
+  #expect(plain.renderer.readouts.first?.batteryIconCaption == nil)
+  #expect(battery.renderer.preferredWidth == plain.renderer.preferredWidth)
 }
 
 @Test @MainActor func batteryRendererUsesCurrentStateTextAndStyleWithoutChangingPercentageHistory()
@@ -114,7 +107,7 @@ func batteryIconValueSwitchFollowsStyleAvailabilityAndSavesThroughTheEditor() th
   var settings = Settings()
   settings.batteryMenu.customizeStates = true
   settings.batteryMenu.draining = .init(format: .power, style: .historyValue)
-  settings.batteryMenu.charging = .init(format: .time, style: .value)
+  settings.batteryMenu.charging = .init(format: .time, style: .stacked)
   var snapshot = Snapshot()
   snapshot.batteries = [menuBattery()]
   var point = snapshot.historyPoint
@@ -126,16 +119,16 @@ func batteryIconValueSwitchFollowsStyleAvailabilityAndSavesThroughTheEditor() th
   snapshot.batteries = [menuBattery(external: true, charging: true)]
   let charge = MenuBarReadout.make(
     module: .battery, snapshot: snapshot, settings: settings, history: [point])
-  #expect(charge.style == .value && charge.value == "4:10" && charge.charging)
-  settings.batteryMenu.charging = .init(format: .time, style: .horizontal)
+  #expect(charge.style == .stacked && charge.value == "4:10" && charge.charging)
+  settings.batteryMenu.charging = .init(format: .time, style: .batteryPlain)
   let gauge = MenuBarReadout.make(
     module: .battery, snapshot: snapshot, settings: settings, history: [])
-  #expect(gauge.style == .horizontal && gauge.label == "BAT" && gauge.progress == 72)
+  #expect(gauge.style == .batteryPlain && gauge.label == "BAT" && gauge.progress == 72)
   snapshot.batteries = []
-  settings.styles["battery"] = .ring
+  settings.styles["battery"] = .batteryPlain
   let absent = MenuBarReadout.make(
     module: .battery, snapshot: snapshot, settings: settings, history: [])
-  #expect(absent.style == .ring && absent.progress == nil && absent.value == "AC")
+  #expect(absent.style == .batteryPlain && absent.progress == nil && absent.value == "AC")
 }
 
 @Test @MainActor
@@ -206,26 +199,26 @@ func batteryFormatEditorPreviewsExamplesWithoutSavingFakeReadingsOrEnablingReado
   let chargedFormat = try batteryPopup(editorRoot, "Charged battery format")
   #expect(!chargedFormat.isEnabled)
   let chargedStyle = try batteryStyle(editorRoot, "Charged battery style")
-  chargedStyle.selectItem(withTitle: MenuBarStyle.value.title)
+  chargedStyle.selectItem(withTitle: MenuBarStyle.stacked.title)
   try batteryAction(chargedStyle)
   #expect(chargedFormat.isEnabled)
   let format = try batteryPopup(editorRoot, "On battery battery format")
   format.selectItem(withTitle: BatteryMenuFormat.time.title)
   try batteryAction(format)
   let style = try batteryStyle(editorRoot, "On battery battery style")
-  style.selectItem(withTitle: MenuBarStyle.value.title)
+  style.selectItem(withTitle: MenuBarStyle.stacked.title)
   try batteryAction(style)
-  #expect(saved?.batteryMenu.draining == .init(format: .time, style: .value))
+  #expect(saved?.batteryMenu.draining == .init(format: .time, style: .stacked))
   #expect(saved?.worldClockNames["UTC"] == "Build server" && saved?.readouts == [.battery])
   #expect(!((saved?.alerts) ?? true) && !((saved?.calendarEvents) ?? true))
   let renderer = try #require(
     batteryViews(root).compactMap { $0 as? MenuBarPreviewView }.first?.renderers.first)
-  #expect(renderer.readouts.first?.style == .value && renderer.readouts.first?.value == "4:10")
+  #expect(renderer.readouts.first?.style == .stacked && renderer.readouts.first?.value == "4:10")
   #expect(try !batteryStyle(root, "Power menu bar style").isEnabled)
   customize.state = .off
   try batteryAction(customize)
   #expect(try batteryStyle(root, "Power menu bar style").isEnabled)
-  #expect(renderer.readouts.first?.style == .stacked && renderer.readouts.first?.value == "72%")
+  #expect(renderer.readouts.first?.style == .battery && renderer.readouts.first?.value == "72%")
   parent.close()
   #expect(!window.isVisible)
 }

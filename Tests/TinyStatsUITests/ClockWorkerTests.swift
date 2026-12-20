@@ -114,7 +114,7 @@ func sharedClockSecondsPreserveLowPowerSamplingAndSampleHistory(worldClocks: Boo
   var settings = Settings()
   settings.interval = 1
   settings.readouts = [.clock, .cpu]
-  settings.styles["cpu"] = .history
+  settings.styles["cpu"] = .historyValue
   settings.clockMenu = .init(
     custom: true, entries: [.init(firstLine: "{hour24}:{minute}:{second}", secondLine: "")])
   if worldClocks {

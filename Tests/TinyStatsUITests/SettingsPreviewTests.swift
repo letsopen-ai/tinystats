@@ -248,7 +248,7 @@ func generalAdvancedOptionsStartCollapsedAndOnlyRouteExplicitClicks(theme: AppTh
   var settings = Settings()
   settings.readouts = [.network, .sensors, .clock]
   settings.separateItems = true
-  settings.styles = ["network": .historyValue, "sensors": .history]
+  settings.styles = ["network": .historyValue, "sensors": .historyValue]
   settings.appearances = ["clock": .init(size: .large, color: .purple)]
   settings.sensorKey = "PSTR"
   let controller = PreferencesController(

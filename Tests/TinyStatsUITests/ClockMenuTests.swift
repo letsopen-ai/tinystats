@@ -60,7 +60,7 @@ private func clockDate(_ text: String) -> Date { ISO8601DateFormatter().date(fro
   #expect(ClockMenuRenderer.cachedCount == 0)
   var settings = Settings()
   settings.clockMenu.custom = true
-  for style in [MenuBarStyle.icon, .label] {
+  for style in [MenuBarStyle.label] {
     settings.styles["clock"] = style
     _ = MenuBarReadout.makeAll(
       module: .clock, snapshot: Snapshot(), settings: settings, history: [])
@@ -195,7 +195,7 @@ private func clockDate(_ text: String) -> Date { ISO8601DateFormatter().date(fro
   preset.selectItem(withTitle: "Fuzzy time")
   try clockAction(preset)
   #expect(preview.renderers.first?.readouts.first?.value == "half past three")
-  settings.styles["clock"] = .icon
+  settings.styles["clock"] = .label
   editor.updateSettings(settings)
   #expect(demands.last! == nil && preview.renderers.first?.readouts.first?.clock == nil)
   #expect(settings.readouts == [.cpu, .memory, .network] && saved == nil)

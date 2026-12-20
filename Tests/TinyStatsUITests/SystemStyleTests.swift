@@ -826,7 +826,7 @@ import Testing
     settings.persistHistory = false
     settings.sensorKey = "missing-sensor"
     settings.readouts = [.cpu, .memory, .network, .disks, .sensors, .weather]
-    settings.styles = ["cpu": .ring, "memory": .horizontal, "weather": .icon]
+    settings.styles = ["cpu": .cores, "memory": .historyValue, "weather": .icon]
     var snapshot = Snapshot()
     snapshot.cpu = .init(usage: 23, cores: [23], load: [])
     snapshot.memory = .init(

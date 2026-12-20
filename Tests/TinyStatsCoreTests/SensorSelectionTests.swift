@@ -17,16 +17,20 @@ final class SensorSelectionTests: XCTestCase {
     let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
     XCTAssertEqual(restored, settings)
   }
-  func testNonPercentSensorStylesCannotInventAPercentage() {
+  func testSensorStylesUseTheSharedNonGaugeSetForEveryKind() {
     var settings = Settings()
-    settings.styles["sensors"] = .pie
+    settings.styles["sensors"] = .cores
     settings.sensorKey = "F0Ac"
     XCTAssertEqual(settings.style(for: .sensors), .stacked)
     XCTAssertEqual(
       MenuBarStyle.available(for: .sensors, sensorKey: "PSTR"),
-      [.text, .stacked, .value, .label, .icon, .history, .historyValue])
+      [.text, .stacked, .historyValue])
     settings.sensorKey = "TC0P"
-    XCTAssertEqual(settings.style(for: .sensors), .pie)
+    XCTAssertEqual(settings.style(for: .sensors), .stacked)
+    XCTAssertEqual(
+      MenuBarStyle.available(for: .sensors, sensorKey: "TC0P"), [.text, .stacked, .historyValue])
+    settings.styles["sensors"] = .historyValue
+    XCTAssertEqual(settings.style(for: .sensors), .historyValue)
   }
   func testSelectedSourceIsExplicitAndHistoryRecordsItsKey() {
     var snapshot = Snapshot()

@@ -6,10 +6,8 @@ public enum AppTheme: String, Codable, CaseIterable, Sendable {
 }
 
 public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
-  case text, stacked, value, label, icon, history, historyValue, bar, labeledBar, horizontal, pie,
-    ring, cores,
-    battery
-  public var usesHistory: Bool { self == .history || self == .historyValue }
+  case text, stacked, value, label, icon, historyValue, cores, battery, batteryPlain
+  public var usesHistory: Bool { self == .historyValue }
   public var usesFont: Bool { [.text, .stacked, .value, .label, .historyValue].contains(self) }
   public var title: String {
     switch self {
@@ -18,30 +16,25 @@ public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
     case .value: "Value only"
     case .label: "Label only"
     case .icon: "Icon only"
-    case .history: "History graph"
     case .historyValue: "History + value"
-    case .bar: "Vertical gauge"
-    case .labeledBar: "Labeled vertical gauge"
-    case .horizontal: "Labeled horizontal gauge"
-    case .pie: "Pie gauge"
-    case .ring: "Ring gauge"
     case .cores: "Per-core bars"
     case .battery: "Battery icon"
+    case .batteryPlain: "Battery icon, no percentage"
     }
   }
+  /// The one fallback used by saved styles and per-state presets. Only Power has a
+  /// non-text default: the battery icon that always prints its percentage.
+  public static func defaultStyle(for module: Module) -> Self {
+    module == .battery ? .battery : .stacked
+  }
   public static func available(for module: Module, sensorKey: String = "cpu") -> [Self] {
-    let basic: [Self] = [.text, .stacked, .value, .label, .icon]
-    if module == .clock || module == .weather { return basic }
-    let graphs = basic + [.history, .historyValue]
-    if module == .network
-      || (module == .sensors && sensorKey != "cpu" && !sensorKey.hasPrefix("T"))
-    {
-      return graphs
+    switch module {
+    case .clock: [.text, .stacked, .value, .label]
+    case .weather: [.text, .stacked, .value, .label, .icon]
+    case .battery: [.battery, .batteryPlain, .text, .stacked, .historyValue]
+    case .cpu: [.text, .stacked, .historyValue, .cores]
+    case .gpu, .memory, .disks, .network, .sensors, .overview: [.text, .stacked, .historyValue]
     }
-    var result = graphs + [.bar, .labeledBar, .horizontal, .pie, .ring]
-    if module == .cpu { result.append(.cores) }
-    if module == .battery { result.append(.battery) }
-    return result
   }
   public var showsClockTime: Bool { self == .text || self == .stacked || self == .value }
 }
@@ -120,6 +113,9 @@ public struct Settings: Codable, Equatable, Sendable {
   public var alerts = false
   public var styles: [String: MenuBarStyle] = [:]
   public var appearances: [String: MenuBarAppearance] = [:]
+  /// Bumped once when the Power default moved to the percentage Battery icon. Older profiles
+  /// with the old explicit Stacked choice are migrated on load; later explicit choices are kept.
+  public var menuBarDefaultsRevision: Int = 0
   public init() {}
   private enum CodingKeys: String, CodingKey {
     case persistHistory, theme, interval, separateItems, menuBarLayout, menuBarWeight,
@@ -133,7 +129,8 @@ public struct Settings: Codable, Equatable, Sendable {
       alerts,
       styles, appearances, sensorKey, monitorStorageHealth, rules, calendarEvents, calendarIDs,
       calendarFirstWeekday,
-      connectivityChecks, publicIPChecks, internetRevision, httpsCheck, pingCheck, weather
+      connectivityChecks, publicIPChecks, internetRevision, httpsCheck, pingCheck, weather,
+      menuBarDefaultsRevision
   }
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -235,6 +232,8 @@ public struct Settings: Codable, Equatable, Sendable {
     }
     let rawStyles = (try? container.decode([String: String].self, forKey: .styles)) ?? [:]
     styles = rawStyles.compactMapValues(MenuBarStyle.init(rawValue:))
+    menuBarDefaultsRevision =
+      (try? container.decode(Int.self, forKey: .menuBarDefaultsRevision)) ?? 0
     // Decode each entry independently so a damaged module cannot erase other choices.
     if let entries = try? container.nestedContainer(keyedBy: ModuleKey.self, forKey: .appearances) {
       for module in Module.allCases {
@@ -278,9 +277,10 @@ public struct Settings: Codable, Equatable, Sendable {
     appearances[module.rawValue] ?? .init()
   }
   public func style(for module: Module) -> MenuBarStyle {
-    let style = styles[module.rawValue] ?? .stacked
+    let fallback = MenuBarStyle.defaultStyle(for: module)
+    let style = styles[module.rawValue] ?? fallback
     return MenuBarStyle.available(for: module, sensorKey: sensorKey).contains(style)
-      ? style : .stacked
+      ? style : fallback
   }
   public mutating func validate() {
     if httpsCheck.validationError != nil { connectivityChecks = false }
@@ -329,6 +329,15 @@ public struct Settings: Codable, Equatable, Sendable {
       var value = try? JSONDecoder().decode(Self.self, from: data)
     else { return Settings() }
     value.validate()
+    if value.menuBarDefaultsRevision < 1 {
+      // One-time move from the old Stacked Power default. Any other explicit style is kept,
+      // so choosing Stacked after this revision is never overwritten.
+      if value.styles[Module.battery.rawValue] == .stacked {
+        value.styles[Module.battery.rawValue] = .battery
+      }
+      value.menuBarDefaultsRevision = 1
+      value.save(to: defaults)
+    }
     return value
   }
   public func save(to defaults: UserDefaults = .standard) {

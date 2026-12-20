@@ -106,7 +106,7 @@ func weatherChildSettingsSurviveParentEditsAndForecastReadoutsRejectStaleOrWrong
   #expect(
     MenuBarReadout.make(module: .weather, snapshot: snapshot, settings: other, history: []).value
       == "—")
-  #expect(!MenuBarStyle.available(for: .weather).contains(.pie))
+  #expect(!MenuBarStyle.available(for: .weather).contains(.cores))
 }
 
 @Test @MainActor func weatherDetailsRenderForecastIntervalsAttributionAndStaleState() throws {

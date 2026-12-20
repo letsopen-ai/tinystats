@@ -36,7 +36,7 @@ struct MenuBarClickRouterTests {
 }
 
 @Suite(.serialized) @MainActor struct StatusItemClickRoutingTests {
-  @Test(arguments: [MenuBarStyle.stacked, .icon, .historyValue, .text, .ring], [false, true])
+  @Test(arguments: [MenuBarStyle.stacked, .icon, .historyValue, .text, .cores], [false, true])
   func renderedSegmentsMatchClicks(style: MenuBarStyle, reversed: Bool) throws {
     let renderer = MenuBarReadoutView()
     let modules: [Module] =

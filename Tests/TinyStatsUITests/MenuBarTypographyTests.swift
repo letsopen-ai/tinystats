@@ -9,7 +9,6 @@ func menuBarFontsUseSelectedWeightAtTheirExistingSizes(weight: MenuBarWeight) {
   let typography = MenuBarTypography.forWeight(weight)
   let expected: NSFont.Weight =
     weight == .regular ? .regular : weight == .medium ? .medium : .semibold
-  #expect(typography.verticalLabelFont == .systemFont(ofSize: 8, weight: expected))
   #expect(
     typography.small == .systemFont(ofSize: 9, weight: weight == .semibold ? .medium : expected))
   #expect(
@@ -295,7 +294,7 @@ func weightControlImmediatelyUpdatesPreviewAndStatusTypographyAndSurvivesReopeni
   _ = NSApplication.shared
   let renderer = MenuBarReadoutView(frame: .init(x: 0, y: 0, width: 110, height: 24))
   renderer.appearance = NSAppearance(named: .aqua)
-  for style in [MenuBarStyle.stacked, .icon, .history, .ring, .bar] {
+  for style in [MenuBarStyle.stacked, .icon, .historyValue, .battery, .batteryPlain] {
     renderer.readouts = [
       .init(
         label: "CPU", value: "42%", secondary: nil, style: style,

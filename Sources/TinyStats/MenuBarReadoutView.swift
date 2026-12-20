@@ -8,7 +8,6 @@ struct MenuBarReadout {
   var symbol = "cpu"
   var charging = false
   var batteryAbsent = false
-  var batteryShowsValue = false
   /// Sensors: the selected metric is a temperature (0–120 °C gauge applies) rather than
   /// a fan/power/voltage/current reading. Never inferred from a missing value.
   var isTemperatureSensor = false
@@ -54,10 +53,11 @@ struct MenuBarReadout {
     let count = min(32, cores.count)
     return max(18, CGFloat(count) * 3 + (0..<count).reduce(0) { $0 + coreGap(before: $1) })
   }
-  /// Percentage digits printed inside the battery icon when enabled; unavailable readings keep "—".
+  /// Percentage digits printed inside the battery icon. The Battery icon style always prints
+  /// them; the plain icon style never does. Unavailable readings keep the "—" dash.
   /// No "%" sign: four glyphs would not fit the body at 100, and the inside-digits convention omits it.
   var batteryIconCaption: String? {
-    guard batteryShowsValue, !batteryAbsent else { return nil }
+    guard style == .battery, !batteryAbsent else { return nil }
     guard let progress, progress.isFinite, (0...100).contains(progress) else { return "—" }
     return String(format: "%.0f", progress)
   }
@@ -190,8 +190,6 @@ struct MenuBarReadout {
       charging: module == .battery
         && s.batteries.first.map { BatteryMenuState.state(for: $0) == .charging } == true,
       batteryAbsent: module == .battery && s.batteries.isEmpty,
-      batteryShowsValue: module == .battery && style == .battery
-        && settings.batteryMenu.showIconValue,
       isTemperatureSensor: module == .sensors && temperatureSensor,
       sensorKind: module == .sensors ? sensorKind : nil,
       powerLowFace: module == .battery && RotateBandEngine.powerUsesLowFace(s.batteries),
@@ -306,15 +304,10 @@ struct MenuBarReadout {
     case .label: return max(16, ceil(size(item.label, font: font(item)).width))
     case .icon: return 18
     case .stacked: return stackWidth(item)
-    case .history: return 43
     case .historyValue: return 49 + stackWidth(item)
-    case .bar: return 13
-    case .labeledBar: return 28
-    case .horizontal: return max(30, ceil(size(item.label, font: typography.small).width))
-    case .pie, .ring: return 19
     case .cores: return item.coreBarsWidth
-    // The optional caption prints inside the icon body, so the width never changes.
-    case .battery: return item.charging ? 39 : 27
+    // The percentage digits print inside the icon body, so both icon styles share a width.
+    case .battery, .batteryPlain: return item.charging ? 39 : 27
     }
   }
   var preferredWidth: CGFloat {
@@ -401,7 +394,7 @@ struct MenuBarReadout {
         symbol(item.symbol, in: rect, color: tint)
       case .stacked:
         stack(palette: palette, item, in: whole, color: tint)
-      case .history, .historyValue:
+      case .historyValue:
         let chart = NSRect(x: rect.minX, y: rect.minY, width: 43, height: 16)
         let domain = GraphDomain(
           values: item.values + item.secondValues, fixedUpper: item.historyMaximum)
@@ -424,73 +417,6 @@ struct MenuBarReadout {
             palette: palette,
             item, in: NSRect(x: x + 49, y: 0, width: w - 49, height: bounds.height), color: tint)
         }
-      case .bar:
-        gauge(
-          palette: palette, item.progress, in: rect.insetBy(dx: 1, dy: 0.5), vertical: true,
-          color: tint)
-      case .labeledBar:
-        let letters = Array(item.label.prefix(3))
-        let height = min(22, bounds.height - 2)
-        let bottom = (bounds.height - height) / 2
-        for (index, letter) in letters.enumerated() {
-          text(
-            palette: palette,
-            String(letter),
-            in: .init(
-              x: x,
-              y: bottom + height - CGFloat(index + 1) * height / CGFloat(max(1, letters.count)),
-              width: 9, height: height / CGFloat(max(1, letters.count)) + 2),
-            font: typography.verticalLabelFont, centered: true)
-        }
-        gauge(
-          palette: palette,
-          item.progress, in: .init(x: x + 13, y: bottom, width: 12, height: height), vertical: true,
-          color: tint)
-      case .horizontal:
-        let height = min(22, bounds.height)
-        let y = floor((bounds.height - height) / 2)
-        text(
-          palette: palette,
-          item.label, in: .init(x: x, y: y + 9, width: w, height: height - 9),
-          font: typography.small)
-        gauge(
-          palette: palette,
-          item.progress, in: .init(x: x, y: y + 1, width: w, height: 7), vertical: false,
-          color: tint)
-      case .pie, .ring:
-        let center = NSPoint(x: rect.midX, y: rect.midY)
-        let radius: CGFloat = item.style == .ring ? 6.5 : 8
-        let background = NSBezierPath(
-          ovalIn: .init(
-            x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-        if item.style == .ring {
-          tint.withAlphaComponent(0.2).setStroke()
-          background.lineWidth = typography.ringStroke
-          background.stroke()
-        } else {
-          tint.withAlphaComponent(0.2).setFill()
-          background.fill()
-        }
-        if let progress = item.progress, progress.isFinite {
-          if progress > 0 {
-            let path = NSBezierPath()
-            if item.style == .pie { path.move(to: center) }
-            path.appendArc(
-              withCenter: center, radius: radius, startAngle: 90,
-              endAngle: 90 - CGFloat(min(100, max(0, progress))) * 3.6, clockwise: true)
-            if item.style == .ring {
-              tint.setStroke()
-              path.lineWidth = typography.ringStroke
-              path.stroke()
-            } else {
-              path.close()
-              tint.setFill()
-              path.fill()
-            }
-          }
-        } else {
-          text(palette: palette, "—", in: rect, font: typography.small, centered: true)
-        }
       case .cores:
         var coreX = x
         for (index, value) in item.cores.prefix(32).enumerated() {
@@ -511,7 +437,7 @@ struct MenuBarReadout {
         if item.cores.compactMap({ $0 }).isEmpty {
           text(palette: palette, "—", in: rect, font: typography.small, centered: true)
         }
-      case .battery:
+      case .battery, .batteryPlain:
         if item.batteryAbsent {
           symbol("powerplug", in: rect, color: tint)
         } else {

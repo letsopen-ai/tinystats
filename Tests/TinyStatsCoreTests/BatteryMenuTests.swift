@@ -68,34 +68,33 @@ private func battery(
   #expect(!legacy.batteryMenu.customizeStates)
   #expect(
     legacy.batteryMenu.preset(for: battery(), defaultStyle: legacy.style(for: .battery)).style
-      == .ring)
+      == .battery)
   let data = Data(
     #"{"theme":"dark","worldClocks":["UTC"],"worldClockNames":{"UTC":"Build server"},"batteryMenu":{"format":"power","customizeStates":true,"draining":{"format":"time","style":"historyValue"},"charging":{"format":7,"style":"ring"},"charged":false,"externalPower":{"format":"status","style":"cores"}}}"#
       .utf8)
   let saved = try JSONDecoder().decode(Settings.self, from: data)
   #expect(saved.batteryMenu.format == .power && saved.batteryMenu.customizeStates)
   #expect(saved.batteryMenu.draining == .init(format: .time, style: .historyValue))
-  #expect(saved.batteryMenu.charging == .init(format: .percent, style: .ring))
+  #expect(saved.batteryMenu.charging == .init(format: .percent, style: .battery))
   #expect(saved.batteryMenu.charged == BatteryMenuSettings().charged)
-  #expect(saved.batteryMenu.externalPower.style == .stacked)
+  #expect(saved.batteryMenu.externalPower.style == .battery)
   #expect(saved.theme == .dark && saved.worldClockNames["UTC"] == "Build server")
   #expect(!saved.alerts && !saved.calendarEvents && !saved.weather.enabled && !saved.publicIPChecks)
   #expect(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(saved)) == saved)
 }
 
-@Test func batteryIconValueCaptionDefaultsOffMigratesAndRoundTrips() throws {
+@Test func batteryIconValueKeyFromOlderProfilesIsIgnored() throws {
   for legacyJSON in [
     #"{"batteryMenu":{"format":"power"}}"#,
     #"{"batteryMenu":{"showIconValue":"yes"}}"#,
+    #"{"batteryMenu":{"showIconValue":true}}"#,
   ] {
     let legacy = try JSONDecoder().decode(Settings.self, from: Data(legacyJSON.utf8))
-    #expect(!legacy.batteryMenu.showIconValue)
+    let encoded = try JSONEncoder().encode(legacy)
+    let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    let menu = try #require(object["batteryMenu"] as? [String: Any])
+    #expect(menu["showIconValue"] == nil)
   }
-  var settings = Settings()
-  settings.batteryMenu.showIconValue = true
-  let saved = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
-  #expect(saved.batteryMenu.showIconValue)
-  #expect(saved.batteryMenu.format == .percent && !saved.batteryMenu.customizeStates)
 }
 
 @Test func batteryStateHistoriesStayAvailableAcrossTransitionsButNeverRequestHiddenReadouts() {
@@ -104,13 +103,15 @@ private func battery(
   settings.batteryMenu.customizeStates = true
   settings.batteryMenu.charging.style = .historyValue
   #expect(settings.needsMenuBarHistory)
-  #expect(settings.batteryMenu.preset(for: battery(), defaultStyle: .ring).style == .stacked)
+  #expect(settings.batteryMenu.preset(for: battery(), defaultStyle: .battery).style == .stacked)
   #expect(
-    settings.batteryMenu.preset(for: battery(external: true, charging: true), defaultStyle: .ring)
-      .style == .historyValue)
+    settings.batteryMenu.preset(
+      for: battery(external: true, charging: true), defaultStyle: .battery
+    )
+    .style == .historyValue)
   settings.batteryMenu.customizeStates = false
   #expect(!settings.needsMenuBarHistory)
-  settings.styles["battery"] = .history
+  settings.styles["battery"] = .historyValue
   #expect(settings.needsMenuBarHistory)
   settings.batteryMenu.customizeStates = true
   settings.batteryMenu.charging.style = .stacked
@@ -119,5 +120,64 @@ private func battery(
   #expect(!settings.needsMenuBarHistory)
   settings.batteryMenu.customizeStates = true
   settings.batteryMenu.draining.style = .cores
-  #expect(settings.batteryMenu.preset(for: battery(), defaultStyle: .ring).style == .stacked)
+  #expect(settings.batteryMenu.preset(for: battery(), defaultStyle: .battery).style == .battery)
+}
+
+@Test func powerDefaultRevisionMigratesOnlyTheOldExplicitStackedChoiceOnce() throws {
+  func defaults(_ json: String) throws -> (UserDefaults, String) {
+    let suite = "TinyStats-battery-default-" + UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.set(Data(json.utf8), forKey: "settings")
+    return (store, suite)
+  }
+  let (store, suite) = try defaults(
+    #"{"menuBarDefaultsRevision":0,"styles":{"battery":"stacked","cpu":"cores"}}"#)
+  defer { store.removePersistentDomain(forName: suite) }
+  let migrated = Settings.load(from: store)
+  #expect(migrated.menuBarDefaultsRevision == 1)
+  #expect(migrated.styles["battery"] == .battery)
+  #expect(migrated.style(for: .battery) == .battery)
+  #expect(migrated.styles["cpu"] == .cores)
+  let saved = try #require(store.data(forKey: "settings"))
+  let object = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+  #expect(object["menuBarDefaultsRevision"] as? Int == 1)
+  #expect((object["styles"] as? [String: String])?["battery"] == "battery")
+  // A later explicit Stacked choice is kept because the revision is already current.
+  migrated.save(to: store)
+  var later = Settings.load(from: store)
+  later.styles["battery"] = .stacked
+  later.save(to: store)
+  let reopened = Settings.load(from: store)
+  #expect(reopened.styles["battery"] == .stacked)
+  #expect(reopened.style(for: .battery) == .stacked)
+  #expect(reopened.menuBarDefaultsRevision == 1)
+}
+
+@Test func powerDefaultRevisionLeavesEveryOtherExplicitBatteryStyleAlone() throws {
+  for (raw, expected) in [
+    ("text", MenuBarStyle.text), ("stacked", .stacked), ("historyValue", .historyValue),
+    ("batteryPlain", .batteryPlain), ("battery", .battery),
+  ] {
+    let suite = "TinyStats-battery-revision-" + UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set(
+      Data(#"{"styles":{"battery":"\#(raw)"}}"#.utf8), forKey: "settings")
+    let loaded = Settings.load(from: store)
+    #expect(loaded.menuBarDefaultsRevision == 1)
+    if expected == .stacked {
+      #expect(loaded.styles["battery"] == .battery)
+      #expect(loaded.style(for: .battery) == .battery)
+    } else {
+      #expect(loaded.styles["battery"] == expected)
+      #expect(loaded.style(for: .battery) == expected)
+    }
+  }
+  let suite = "TinyStats-battery-revision-" + UUID().uuidString
+  let store = try #require(UserDefaults(suiteName: suite))
+  defer { store.removePersistentDomain(forName: suite) }
+  store.set(Data(#"{"batteryMenu":{"format":"percent"}}"#.utf8), forKey: "settings")
+  let missing = Settings.load(from: store)
+  #expect(missing.menuBarDefaultsRevision == 1)
+  #expect(missing.style(for: .battery) == .battery)
 }
