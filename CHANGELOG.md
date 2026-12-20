@@ -1,5 +1,25 @@
 # Changelog
 
+# [0.40.0](https://github.com/letsopen-ai/tinystats/compare/v0.39.1...v0.40.0) (2026-12-20)
+
+
+### Bug Fixes
+
+* **menu-bar:** address Intelligent layout review findings ([6142928](https://github.com/letsopen-ai/tinystats/commit/614292889677f84154f4b76d2afa4056c2280d0e))
+* **menu-bar:** align Intelligent faces on a shared icon and text grid ([cb1cdf0](https://github.com/letsopen-ai/tinystats/commit/cb1cdf0a4b9de33b68f63be5ac1b9580760dabe2))
+* **menu-bar:** center Intelligent faces and tighten sensor/network layout ([bdb19d1](https://github.com/letsopen-ai/tinystats/commit/bdb19d14458e325bc7079e8905370ee46e9f753b))
+* **menu-bar:** clamp custom clock descenders and aspect-fit Intelligent icons ([a12cd50](https://github.com/letsopen-ai/tinystats/commit/a12cd504130767351ce7fb84888e7d98132ec45b))
+* **menu-bar:** match Intelligent trend charts to History style ([ffac5e8](https://github.com/letsopen-ai/tinystats/commit/ffac5e80fd12bdf063b7edbd61de1b154a68b173))
+* **menu-bar:** stabilize sensor reserves and raise compact degree signs ([f5267e7](https://github.com/letsopen-ai/tinystats/commit/f5267e7a3c8be4a90f3be2c415f0a738fc2dc3d1))
+* **menu-bar:** tighten Intelligent trailing visuals and network rates ([52d93e4](https://github.com/letsopen-ai/tinystats/commit/52d93e4d1c52c04d81575d075fe4c1965aa44336))
+* **menu-bar:** tighten temperature sensors and center weather content ([292e418](https://github.com/letsopen-ai/tinystats/commit/292e41855bf69832e66ba8ff63f3aa62ab91402a))
+
+
+### Features
+
+* **menu-bar:** prune menu-bar styles and default the battery icon to a percentage ([57c0528](https://github.com/letsopen-ai/tinystats/commit/57c0528252c96188ad05cf51f1524a7937e37c72))
+* **menu-bar:** replace Rotate with approved Intelligent layout ([99e9eea](https://github.com/letsopen-ai/tinystats/commit/99e9eea1b22628bf4c4b10b0b5c4d72f10764df3))
+
 ## [0.39.1](https://github.com/letsopen-ai/tinystats/compare/v0.39.0...v0.39.1) (2026-12-09)
 
 
