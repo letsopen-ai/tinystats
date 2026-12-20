@@ -6,7 +6,7 @@ public enum AppTheme: String, Codable, CaseIterable, Sendable {
 }
 
 public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
-  case text, stacked, value, label, icon, historyValue, cores, battery, batteryPlain
+  case text, stacked, value, label, icon, historyValue, pie, ring, cores, battery, batteryPlain
   public var usesHistory: Bool { self == .historyValue }
   public var usesFont: Bool { [.text, .stacked, .value, .label, .historyValue].contains(self) }
   public var title: String {
@@ -17,6 +17,8 @@ public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
     case .label: "Label only"
     case .icon: "Icon only"
     case .historyValue: "History + value"
+    case .pie: "Pie gauge"
+    case .ring: "Ring gauge"
     case .cores: "Per-core bars"
     case .battery: "Battery icon"
     case .batteryPlain: "Battery icon, no percentage"
@@ -27,13 +29,17 @@ public enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
   public static func defaultStyle(for module: Module) -> Self {
     module == .battery ? .battery : .stacked
   }
+  /// Pie and ring gauges stay limited to readouts whose reading really is a 0–100 percentage:
+  /// CPU, GPU, Memory, Disks and Power. Rates, temperatures and non-percentage sensors never
+  /// receive a percentage gauge, and Time and Weather keep their text/icon styles.
   public static func available(for module: Module, sensorKey: String = "cpu") -> [Self] {
     switch module {
     case .clock: [.text, .stacked, .value, .label]
     case .weather: [.text, .stacked, .value, .label, .icon]
-    case .battery: [.battery, .batteryPlain, .text, .stacked, .historyValue]
-    case .cpu: [.text, .stacked, .historyValue, .cores]
-    case .gpu, .memory, .disks, .network, .sensors, .overview: [.text, .stacked, .historyValue]
+    case .battery: [.battery, .batteryPlain, .text, .stacked, .historyValue, .pie, .ring]
+    case .cpu: [.text, .stacked, .historyValue, .cores, .pie, .ring]
+    case .gpu, .memory, .disks: [.text, .stacked, .historyValue, .pie, .ring]
+    case .network, .sensors, .overview: [.text, .stacked, .historyValue]
     }
   }
   public var showsClockTime: Bool { self == .text || self == .stacked || self == .value }

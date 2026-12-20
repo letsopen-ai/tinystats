@@ -246,9 +246,9 @@ let legacyHighPowerCap = """
   #expect(settings.batteryMenu.visibility == .init())
   #expect(settings.batteryMenu.format == .time)
   #expect(settings.batteryMenu.customizeStates)
-  #expect(settings.batteryMenu.draining == .init(format: .percent, style: .battery))
+  #expect(settings.batteryMenu.draining == .init(format: .percent, style: .ring))
   #expect(settings.readouts == [.cpu, .battery])
-  #expect(settings.style(for: .battery) == .battery)
+  #expect(settings.style(for: .battery) == .pie)
 }
 
 @Test func powerVisibilityRoundTripsAndMalformedFieldsRecoverIndependently() throws {

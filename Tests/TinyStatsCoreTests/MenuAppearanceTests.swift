@@ -29,16 +29,18 @@ import Testing
   #expect(settings.appearance(for: .battery) == .init(size: .compact))
   let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings))
   #expect(restored == settings)
-  // Removed raw style strings no longer decode and fall back to the module default.
+  // Removed raw style strings no longer decode and fall back to the module default, while
+  // the restored pie and ring gauges decode again.
   let legacy = try JSONDecoder().decode(
     Settings.self,
     from: Data(
-      #"{"styles":{"cpu":"text","network":"history","battery":"ring","gpu":"pie"}}"#
+      #"{"styles":{"cpu":"text","network":"history","battery":"ring","gpu":"pie","memory":"horizontal"}}"#
         .utf8))
   #expect(legacy.style(for: .cpu) == .text)
   #expect(legacy.style(for: .network) == .stacked)
-  #expect(legacy.style(for: .battery) == .battery)
-  #expect(legacy.style(for: .gpu) == .stacked)
+  #expect(legacy.style(for: .battery) == .ring)
+  #expect(legacy.style(for: .gpu) == .pie)
+  #expect(legacy.style(for: .memory) == .stacked)
   #expect(legacy.appearance(for: .cpu) == .init())
 }
 
@@ -47,10 +49,15 @@ import Testing
   #expect(MenuBarStyle.available(for: .weather) == [.text, .stacked, .value, .label, .icon])
   #expect(
     MenuBarStyle.available(for: .battery) == [
-      .battery, .batteryPlain, .text, .stacked, .historyValue,
+      .battery, .batteryPlain, .text, .stacked, .historyValue, .pie, .ring,
     ])
-  #expect(MenuBarStyle.available(for: .cpu) == [.text, .stacked, .historyValue, .cores])
-  for module in [Module.gpu, .memory, .disks, .network, .sensors] {
+  #expect(
+    MenuBarStyle.available(for: .cpu) == [.text, .stacked, .historyValue, .cores, .pie, .ring])
+  for module in [Module.gpu, .memory, .disks] {
+    #expect(
+      MenuBarStyle.available(for: module) == [.text, .stacked, .historyValue, .pie, .ring])
+  }
+  for module in [Module.network, .sensors, .overview] {
     #expect(MenuBarStyle.available(for: module) == [.text, .stacked, .historyValue])
   }
   for key in ["cpu", "Tp01", "F0Ac", "PSTR", "ioreport:gpu"] {
@@ -63,6 +70,25 @@ import Testing
   for module in [Module.cpu, .gpu, .memory, .disks, .network, .sensors, .clock, .weather] {
     #expect(MenuBarStyle.defaultStyle(for: module) == .stacked)
   }
+}
+
+@Test func percentageGaugesStayOffRatesSensorsAndTime() {
+  let gauges: Set<MenuBarStyle> = [.pie, .ring]
+  // Pie and ring print one percentage; they stay off every readout without a 0–100 reading.
+  for key in ["cpu", "Tp01", "F0Ac", "PSTR", "VC0C", "IC0C", "ioreport:gpu"] {
+    #expect(Set(MenuBarStyle.available(for: .sensors, sensorKey: key)).isDisjoint(with: gauges))
+  }
+  #expect(Set(MenuBarStyle.available(for: .network)).isDisjoint(with: gauges))
+  #expect(Set(MenuBarStyle.available(for: .clock)).isDisjoint(with: gauges))
+  #expect(Set(MenuBarStyle.available(for: .weather)).isDisjoint(with: gauges))
+  #expect(Set(MenuBarStyle.available(for: .overview)).isDisjoint(with: gauges))
+  for module in [Module.cpu, .gpu, .memory, .disks, .battery] {
+    #expect(Set(MenuBarStyle.available(for: module)).isSuperset(of: gauges))
+  }
+  #expect(!MenuBarStyle.pie.usesHistory && !MenuBarStyle.ring.usesHistory)
+  #expect(!MenuBarStyle.pie.usesFont && !MenuBarStyle.ring.usesFont)
+  #expect(MenuBarStyle.pie.title == "Pie gauge" && MenuBarStyle.ring.title == "Ring gauge")
+  #expect(MenuBarStyle(rawValue: "pie") == .pie && MenuBarStyle(rawValue: "ring") == .ring)
 }
 
 @Test func historyDeliveryFollowsVisibleEffectiveStylesWithDetailsClosed() {
