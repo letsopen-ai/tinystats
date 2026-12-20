@@ -78,8 +78,8 @@ import Testing
 
   // (b) Surviving styles per module, light and dark, with real production rendering.
   let rows: [(String, [MenuBarStyle])] = [
-    ("CPU · percentage", [.text, .stacked, .historyValue, .cores]),
-    ("Power · battery", [.battery, .batteryPlain, .text, .stacked, .historyValue]),
+    ("CPU · percentage", [.text, .stacked, .historyValue, .cores, .pie, .ring]),
+    ("Power · battery", [.battery, .batteryPlain, .text, .stacked, .historyValue, .pie, .ring]),
     ("Network", [.text, .stacked, .historyValue]),
   ]
   let rowHeight: CGFloat = 34

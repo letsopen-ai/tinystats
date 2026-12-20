@@ -91,7 +91,8 @@ private func menuBattery(external: Bool = false, charging: Bool = false, charged
   let pickers = batteryViews(root).compactMap { $0 as? MenuBarStylePicker }
   #expect(pickers.count == BatteryMenuState.allCases.count)
   for picker in pickers {
-    #expect(picker.styles == [.battery, .batteryPlain, .text, .stacked, .historyValue])
+    #expect(
+      picker.styles == [.battery, .batteryPlain, .text, .stacked, .historyValue, .pie, .ring])
     #expect(picker.tiles.map(\.style) == picker.styles)
   }
   // The default Power icon tile previews its percentage; the plain tile omits it.

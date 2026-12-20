@@ -63,19 +63,27 @@ private func battery(
 }
 
 @Test func batteryMenuMigrationIsPerFieldAndPreservesOtherPreferencesAndDisabledDefaults() throws {
-  let legacy = try JSONDecoder().decode(
-    Settings.self, from: Data(#"{"styles":{"battery":"ring"}}"#.utf8))
-  #expect(!legacy.batteryMenu.customizeStates)
+  // A removed raw style falls back to the Power default, while the restored ring gauge is kept.
+  let removed = try JSONDecoder().decode(
+    Settings.self, from: Data(#"{"styles":{"battery":"bar"}}"#.utf8))
+  #expect(!removed.batteryMenu.customizeStates)
+  #expect(removed.style(for: .battery) == .battery)
   #expect(
-    legacy.batteryMenu.preset(for: battery(), defaultStyle: legacy.style(for: .battery)).style
+    removed.batteryMenu.preset(for: battery(), defaultStyle: removed.style(for: .battery)).style
       == .battery)
+  let gauged = try JSONDecoder().decode(
+    Settings.self, from: Data(#"{"styles":{"battery":"ring"}}"#.utf8))
+  #expect(gauged.style(for: .battery) == .ring)
+  #expect(
+    gauged.batteryMenu.preset(for: battery(), defaultStyle: gauged.style(for: .battery)).style
+      == .ring)
   let data = Data(
-    #"{"theme":"dark","worldClocks":["UTC"],"worldClockNames":{"UTC":"Build server"},"batteryMenu":{"format":"power","customizeStates":true,"draining":{"format":"time","style":"historyValue"},"charging":{"format":7,"style":"ring"},"charged":false,"externalPower":{"format":"status","style":"cores"}}}"#
+    #"{"theme":"dark","worldClocks":["UTC"],"worldClockNames":{"UTC":"Build server"},"batteryMenu":{"format":"power","customizeStates":true,"draining":{"format":"time","style":"historyValue"},"charging":{"format":7,"style":"pie"},"charged":false,"externalPower":{"format":"status","style":"horizontal"}}}"#
       .utf8)
   let saved = try JSONDecoder().decode(Settings.self, from: data)
   #expect(saved.batteryMenu.format == .power && saved.batteryMenu.customizeStates)
   #expect(saved.batteryMenu.draining == .init(format: .time, style: .historyValue))
-  #expect(saved.batteryMenu.charging == .init(format: .percent, style: .battery))
+  #expect(saved.batteryMenu.charging == .init(format: .percent, style: .pie))
   #expect(saved.batteryMenu.charged == BatteryMenuSettings().charged)
   #expect(saved.batteryMenu.externalPower.style == .battery)
   #expect(saved.theme == .dark && saved.worldClockNames["UTC"] == "Build server")
@@ -156,7 +164,7 @@ private func battery(
 @Test func powerDefaultRevisionLeavesEveryOtherExplicitBatteryStyleAlone() throws {
   for (raw, expected) in [
     ("text", MenuBarStyle.text), ("stacked", .stacked), ("historyValue", .historyValue),
-    ("batteryPlain", .batteryPlain), ("battery", .battery),
+    ("batteryPlain", .batteryPlain), ("battery", .battery), ("pie", .pie), ("ring", .ring),
   ] {
     let suite = "TinyStats-battery-revision-" + UUID().uuidString
     let store = try #require(UserDefaults(suiteName: suite))

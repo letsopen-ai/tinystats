@@ -42,7 +42,7 @@ import Testing
           #expect(view.preferredWidth.isFinite && view.preferredWidth > 12)
           let populated = try png(view)
           #expect(!populated.isEmpty)
-          if [.battery, .batteryPlain, .cores, .historyValue].contains(style) {
+          if [.pie, .ring, .battery, .batteryPlain, .cores, .historyValue].contains(style) {
             var missing = reading
             missing.value = "—"
             missing.progress = nil
@@ -258,6 +258,131 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
     view.readouts = [reading]
     #expect(view.preferredWidth == 98)
   }
+}
+
+@Test @MainActor func pieAndRingGaugesRenderProportionalPercentageAtAFixedWidth() throws {
+  func gauge(_ style: MenuBarStyle, progress: Double?) -> MenuBarReadout {
+    .init(
+      label: style == .ring ? "MEM" : "SSD",
+      value: progress.map { String(format: "%.0f%%", $0) } ?? "—",
+      secondary: nil, style: style, progress: progress)
+  }
+  func alpha(_ image: NSBitmapImageRep, x: CGFloat, y: CGFloat) throws -> CGFloat {
+    let color = try #require(
+      image.colorAt(x: Int(x), y: Int(y))?.usingColorSpace(.deviceRGB))
+    return color.alphaComponent
+  }
+  // The dash glyph is smaller than the gauge, so inspect a small box around the middle.
+  func peakAlpha(_ image: NSBitmapImageRep) throws -> CGFloat {
+    var peak: CGFloat = 0
+    for y in 16...32 {
+      for x in 10...28 {
+        peak = max(peak, try alpha(image, x: CGFloat(x), y: CGFloat(y)))
+      }
+    }
+    return peak
+  }
+  // Opaque wedge/arc ink plus the dimmed 20% track, never a fabricated level.
+  func solidPixels(_ image: NSBitmapImageRep) throws -> Int {
+    var count = 0
+    for y in 0..<image.pixelsHigh {
+      for x in 0..<image.pixelsWide where try alpha(image, x: CGFloat(x), y: CGFloat(y)) > 0.6 {
+        count += 1
+      }
+    }
+    return count
+  }
+  let view = MenuBarReadoutView()
+  view.appearance = NSAppearance(named: .aqua)
+  // One 16 pt gauge column at every size, appearance, reading and missing state.
+  for style in [MenuBarStyle.pie, .ring] {
+    for size in MenuBarSize.allCases {
+      for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+        view.appearance = NSAppearance(named: appearance)
+        var widths: [CGFloat] = []
+        for progress: Double? in [nil, 0, 1, 25, 50, 100] {
+          var reading = gauge(style, progress: progress)
+          reading.appearance.size = size
+          view.readouts = [reading]
+          widths.append(view.preferredWidth)
+        }
+        #expect(Set(widths) == [19])
+      }
+    }
+  }
+  view.appearance = NSAppearance(named: .aqua)
+  view.readouts = [gauge(.pie, progress: 50)]
+  view.frame = .init(x: 0, y: 0, width: 19, height: 24)
+  let centre = (x: 19.0, y: 24.0)  // The 2x bitmap's middle pixel of the 19×24 item.
+  let right = (x: 32.0, y: 24.0)
+  let left = (x: 6.0, y: 24.0)
+
+  // Pie: the wedge starts at the centre, so the right half of a 50% reading is filled.
+  let pieHalf = try bitmap(view)
+  #expect(try alpha(pieHalf, x: centre.x, y: centre.y) > 0.8)
+  #expect(try alpha(pieHalf, x: right.x, y: right.y) > 0.8)
+  #expect(try alpha(pieHalf, x: left.x, y: left.y) < 0.3)
+  view.readouts = [gauge(.pie, progress: 0)]
+  let pieEmpty = try bitmap(view)
+  let pieEmptyPNG = try png(view)
+  #expect(try alpha(pieEmpty, x: centre.x, y: centre.y) < 0.3)
+  #expect(try alpha(pieEmpty, x: centre.x, y: centre.y) > 0.1)
+  view.readouts = [gauge(.pie, progress: 100)]
+  let pieFullPNG = try png(view)
+
+  // Ring: a stroked arc on a track, so the middle of a full ring stays hollow.
+  view.readouts = [gauge(.ring, progress: 100)]
+  let ringFull = try bitmap(view)
+  let ringFullPNG = try png(view)
+  #expect(try alpha(ringFull, x: centre.x, y: centre.y) < 0.05)
+  #expect(try alpha(ringFull, x: right.x, y: right.y) > 0.8)
+  view.readouts = [gauge(.ring, progress: 0)]
+  let ringEmpty = try bitmap(view)
+  let ringEmptyPNG = try png(view)
+  #expect(try alpha(ringEmpty, x: right.x, y: right.y) > 0.1)
+  #expect(try alpha(ringEmpty, x: right.x, y: right.y) < 0.3)
+  #expect(try alpha(ringEmpty, x: centre.x, y: centre.y) < 0.05)
+  view.readouts = [gauge(.pie, progress: 50)]
+  #expect(try solidPixels(bitmap(view)) > 0)
+
+  // Filled ink grows with the percentage and stays proportional for both gauges.
+  for style in [MenuBarStyle.pie, .ring] {
+    var counts: [Int] = []
+    for progress in [0.0, 25, 50, 100] {
+      view.readouts = [gauge(style, progress: progress)]
+      counts.append(try solidPixels(bitmap(view)))
+    }
+    #expect(counts[0] == 0)
+    #expect(counts[1] > 0 && counts[1] < counts[2] && counts[2] < counts[3])
+    #expect(Double(counts[1]) / Double(counts[3]) > 0.15)
+    #expect(Double(counts[1]) / Double(counts[3]) < 0.4)
+    #expect(Double(counts[2]) / Double(counts[3]) > 0.35)
+    #expect(Double(counts[2]) / Double(counts[3]) < 0.65)
+    // A missing reading prints the shared dash over the empty track, never a fabricated level.
+    view.readouts = [gauge(style, progress: nil)]
+    let missing = try bitmap(view)
+    #expect(try peakAlpha(missing) > 0.4)
+    let missingPNG = try png(view)
+    view.readouts = [gauge(style, progress: 0)]
+    #expect(try peakAlpha(bitmap(view)) < 0.3)
+    let empty = style == .pie ? pieEmptyPNG : ringEmptyPNG
+    #expect(missingPNG != empty)
+  }
+  // The two gauges stay visually distinct: a filled wedge never looks like a hollow ring.
+  #expect(pieFullPNG != ringFullPNG)
+
+  // A restored gauge keeps its fixed 19 pt column beside the existing styles, so the shared
+  // One/Separate item bounds and click segments never move between readings.
+  let text = MenuBarReadout(label: "MEM", value: "61%", secondary: nil, style: .stacked)
+  view.readouts = [text]
+  let textWidth = view.preferredWidth
+  view.readouts = [text, gauge(.pie, progress: 61), gauge(.ring, progress: 61)]
+  #expect(view.preferredWidth == textWidth + 2 * 19 + 2)
+  #expect(view.segments.map(\.frame.minX) == [0, textWidth + 1, textWidth + 21])
+  view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
+  #expect(!(try png(view)).isEmpty)
+  view.readouts = [text, gauge(.pie, progress: nil), gauge(.ring, progress: nil)]
+  #expect(view.preferredWidth == textWidth + 2 * 19 + 2)
 }
 
 @Test @MainActor func batteryIconDoesNotConfuseAHeldACBatteryWithAbsentReadings() throws {

@@ -305,6 +305,7 @@ struct MenuBarReadout {
     case .icon: return 18
     case .stacked: return stackWidth(item)
     case .historyValue: return 49 + stackWidth(item)
+    case .pie, .ring: return 19
     case .cores: return item.coreBarsWidth
     // The percentage digits print inside the icon body, so both icon styles share a width.
     case .battery, .batteryPlain: return item.charging ? 39 : 27
@@ -416,6 +417,42 @@ struct MenuBarReadout {
           stack(
             palette: palette,
             item, in: NSRect(x: x + 49, y: 0, width: w - 49, height: bounds.height), color: tint)
+        }
+      case .pie, .ring:
+        // Percentage gauges: a filled pie wedge or a stroked ring arc on a dimmed track.
+        // A missing reading keeps the track and prints the shared unavailable dash.
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius: CGFloat = item.style == .ring ? 6.5 : 8
+        let background = NSBezierPath(
+          ovalIn: .init(
+            x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        if item.style == .ring {
+          tint.withAlphaComponent(0.2).setStroke()
+          background.lineWidth = typography.ringStroke
+          background.stroke()
+        } else {
+          tint.withAlphaComponent(0.2).setFill()
+          background.fill()
+        }
+        if let progress = item.progress, progress.isFinite {
+          if progress > 0 {
+            let path = NSBezierPath()
+            if item.style == .pie { path.move(to: center) }
+            path.appendArc(
+              withCenter: center, radius: radius, startAngle: 90,
+              endAngle: 90 - CGFloat(min(100, max(0, progress))) * 3.6, clockwise: true)
+            if item.style == .ring {
+              tint.setStroke()
+              path.lineWidth = typography.ringStroke
+              path.stroke()
+            } else {
+              path.close()
+              tint.setFill()
+              path.fill()
+            }
+          }
+        } else {
+          text(palette: palette, "—", in: rect, font: typography.small, centered: true)
         }
       case .cores:
         var coreX = x
