@@ -153,6 +153,7 @@ final class CoreTests: XCTestCase {
     var settings = Settings()
     settings.interval = 10
     settings.fahrenheit = true
+    settings.menuBarDefaultsRevision = 1
     settings.save(to: defaults)
     XCTAssertEqual(Settings.load(from: defaults), settings)
     defaults.set(Data([1, 2, 3]), forKey: "settings")
@@ -185,22 +186,22 @@ final class CoreTests: XCTestCase {
 extension CoreTests {
   func testLegacySettingsKeepPreferencesWhenStylesAreAdded() throws {
     let data = Data(
-      #"{"interval":5,"fahrenheit":true,"readouts":["cpu","memory"],"styles":{"cpu":"pie","memory":"future-style"}}"#
+      #"{"interval":5,"fahrenheit":true,"readouts":["cpu","memory"],"styles":{"cpu":"cores","memory":"future-style"}}"#
         .utf8)
     let settings = try JSONDecoder().decode(Settings.self, from: data)
     XCTAssertEqual(settings.interval, 5)
     XCTAssertTrue(settings.fahrenheit)
-    XCTAssertEqual(settings.style(for: .cpu), .pie)
+    XCTAssertEqual(settings.style(for: .cpu), .cores)
     XCTAssertEqual(settings.style(for: .memory), .stacked)
     XCTAssertEqual(settings.worldClocks, Settings().worldClocks)
   }
   func testMenuStylesRespectMetricCapabilities() {
     var settings = Settings()
-    settings.styles = ["clock": .pie, "memory": .cores, "cpu": .cores]
+    settings.styles = ["clock": .battery, "memory": .cores, "cpu": .cores]
     XCTAssertEqual(settings.style(for: .clock), .stacked)
     XCTAssertEqual(settings.style(for: .memory), .stacked)
     XCTAssertEqual(settings.style(for: .cpu), .cores)
-    XCTAssertEqual(MenuBarStyle.available(for: .clock), [.text, .stacked, .value, .label, .icon])
+    XCTAssertEqual(MenuBarStyle.available(for: .clock), [.text, .stacked, .value, .label])
   }
 }
 

@@ -1051,7 +1051,6 @@ private func inkPixels(_ image: CGImage) -> Int {
     item.module = .battery
     item.charging = true
     item.progress = 48
-    item.batteryShowsValue = false
     let view = MenuBarReadoutView()
     view.appearance = NSAppearance(named: .aqua)
     view.readouts = [item]

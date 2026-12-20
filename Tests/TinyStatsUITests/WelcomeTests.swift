@@ -15,6 +15,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
   var saved = Settings()
   saved.weather = .currentLocationDefault
   saved.persistHistory = false
+  saved.menuBarDefaultsRevision = 1
   saved.save(to: store)
   let payload = store.data(forKey: "settings")
   #expect(!WelcomePresentation.shouldShow(in: store, arguments: ["TinyStats"], isolated: false))
@@ -115,7 +116,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     draft.persistHistory = !history
     draft.fahrenheit = true
     draft.readouts = [.cpu, .weather]
-    draft.styles[Module.cpu.rawValue] = .ring
+    draft.styles[Module.cpu.rawValue] = .cores
     var current = Settings()
     current.persistHistory = history
     current.networkTrafficGrouping = .bundles
@@ -141,7 +142,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     defer { prefs.close() }
     var changed = original
     changed.readouts = [.cpu, .weather]
-    changed.styles[Module.cpu.rawValue] = .ring
+    changed.styles[Module.cpu.rawValue] = .cores
     var emitted: Settings?
     prefs.onChange = { emitted = $0 }
     prefs.updateMenuBarSettings(changed)
@@ -155,11 +156,11 @@ private func welcomeStore() throws -> (String, UserDefaults) {
       controls.compactMap { $0 as? MenuBarStylePicker }.first {
         $0.accessibilityLabel() == "CPU menu bar style"
       })
-    #expect(style.titleOfSelectedItem == MenuBarStyle.ring.title)
+    #expect(style.titleOfSelectedItem == MenuBarStyle.cores.title)
     // A later Settings edit must keep the tour's readouts/styles and other saved choices.
     try welcomeActivate(style)
     let saved = try #require(emitted)
-    #expect(saved.readouts == changed.readouts && saved.style(for: .cpu) == .ring)
+    #expect(saved.readouts == changed.readouts && saved.style(for: .cpu) == .cores)
     #expect(!saved.persistHistory && saved.fahrenheit && !saved.weather.enabled)
     prefs.selectPage(.general)
     let login = try #require(
@@ -325,7 +326,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     .cpu, .memory, .network, .battery, .clock, .weather, .disks, .sensors, .gpu,
   ]
   settings.sensorKey = "F0Ac"
-  settings.styles[Module.disks.rawValue] = .ring
+  settings.styles[Module.disks.rawValue] = .historyValue
   var disabledLook = settings.appearance(for: .disks)
   disabledLook.size = .large
   settings.appearances[Module.disks.rawValue] = disabledLook
@@ -361,7 +362,7 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     presets.selectedSegment = segment
     try welcomeActivate(presets)
     #expect(settings.separateItems == (segment == 0))
-    #expect(settings.style(for: .disks) == .ring)
+    #expect(settings.style(for: .disks) == .historyValue)
     #expect(settings.appearance(for: .disks).size == .large)
     #expect(preview.renderers.count == (segment == 0 ? settings.readouts.count : 1))
     let readings = preview.renderers.flatMap(\.readouts)
@@ -379,10 +380,10 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     #expect(!settings.weather.enabled && !settings.connectivityChecks && !settings.publicIPChecks)
   }
   // Returning from Settings refreshes the fixture and preset selection without emitting edits.
-  settings.styles[Module.cpu.rawValue] = .ring
+  settings.styles[Module.cpu.rawValue] = .cores
   controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
   #expect(presets.selectedSegment == 1)
-  #expect(preview.renderers.first?.readouts.first { $0.module == .cpu }?.style == .ring)
+  #expect(preview.renderers.first?.readouts.first { $0.module == .cpu }?.style == .cores)
 }
 
 @Test @MainActor func welcomeReadyRoutesOverviewAndSettingsAndSharesRealStatusMenuTitles() throws {
@@ -456,17 +457,17 @@ private func welcomeStore() throws -> (String, UserDefaults) {
     welcomeViews(root).compactMap { $0 as? MenuBarStylePicker }.first {
       $0.accessibilityLabel() == "CPU menu bar style"
     })
-  cpuStyle.selectItem(withTitle: MenuBarStyle.ring.title)
+  cpuStyle.selectItem(withTitle: MenuBarStyle.cores.title)
   try welcomeActivate(cpuStyle)
   let preview = try #require(welcomeViews(root).compactMap { $0 as? MenuBarPreviewView }.first)
   #expect(
     preview.renderers.flatMap(\.readouts).compactMap(\.module) == [
       .cpu, .memory, .network, .weather,
     ])
-  #expect(preview.renderers.first?.readouts.first { $0.module == .cpu }?.style == .ring)
+  #expect(preview.renderers.first?.readouts.first { $0.module == .cpu }?.style == .cores)
   let saved = Settings.load(from: store)
   #expect(saved.readouts == [.cpu, .memory, .network, .weather])
-  #expect(saved.style(for: .cpu) == .ring)
+  #expect(saved.style(for: .cpu) == .cores)
   #expect(!saved.weather.enabled && saved.weather.location == nil)
   #expect(
     !saved.connectivityChecks && !saved.publicIPChecks && !saved.pingCheck.enabled && !saved.alerts)

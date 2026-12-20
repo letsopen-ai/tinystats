@@ -7,7 +7,6 @@ import TinyStatsCore
   static func forWeight(_ weight: MenuBarWeight) -> Self { cache[weight]! }
 
   let textWeight: NSFont.Weight
-  let verticalLabelFont: NSFont
   let fonts: [MenuBarSize: NSFont]
   let networkFonts: [MenuBarSize: NSFont]
   let networkStackWidths: [MenuBarSize: CGFloat]
@@ -47,7 +46,6 @@ import TinyStatsCore
       (hourStroke, minuteStroke, secondStroke) = (1.5, 1, 0.7)
     }
     let textWeight = textWeight
-    verticalLabelFont = .systemFont(ofSize: 8, weight: textWeight)
     fonts = Dictionary(
       uniqueKeysWithValues: MenuBarSize.allCases.map {
         ($0, NSFont.monospacedDigitSystemFont(ofSize: $0.pointSize, weight: textWeight))

@@ -42,11 +42,7 @@ import Testing
           #expect(view.preferredWidth.isFinite && view.preferredWidth > 12)
           let populated = try png(view)
           #expect(!populated.isEmpty)
-          if [
-            .bar, .labeledBar, .horizontal, .pie, .ring, .battery, .cores, .history, .historyValue,
-          ].contains(
-            style)
-          {
+          if [.battery, .batteryPlain, .cores, .historyValue].contains(style) {
             var missing = reading
             missing.value = "—"
             missing.progress = nil
@@ -82,7 +78,7 @@ import Testing
   network.secondary = "↓ 999 GB/s"
   view.readouts = [network]
   #expect(view.preferredWidth == compactWidth)
-  view.readouts = [fixture(.ring), network, fixture(.value)]
+  view.readouts = [fixture(.cores), network, fixture(.value)]
   let combined = view.preferredWidth
   view.paused = true
   #expect(view.preferredWidth == combined + 12)
@@ -113,7 +109,7 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
         if rate == nil || rate.map({ !$0.isFinite || $0 < 0 }) == true {
           #expect(item.value == "↑ —" && item.secondary == "↓ —")
         }
-        view.readouts = [fixture(.ring), item, fixture(.value)]
+        view.readouts = [fixture(.cores), item, fixture(.value)]
         widths.append(view.preferredWidth)
       }
       #expect(Set(widths).count == 1)
@@ -298,7 +294,6 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
 @Test @MainActor func batteryIconCaptionPrintsInsideTheIconAtFixedWidth() throws {
   var settings = Settings()
   settings.styles["battery"] = .battery
-  settings.batteryMenu.showIconValue = true
   var snapshot = Snapshot()
   snapshot.batteries = [
     .init(
@@ -316,7 +311,7 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
   view.frame = .init(x: 0, y: 0, width: view.preferredWidth, height: 24)
   let captioned = try bitmap(view)
   var plain = readout
-  plain.batteryShowsValue = false
+  plain.style = .batteryPlain
   view.readouts = [plain]
   #expect(view.preferredWidth == 27 && plain.batteryIconCaption == nil)
   let uncaptioned = try bitmap(view)
@@ -340,6 +335,14 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
   }
   #expect(try watermarkPixels(captioned) > 120)
   #expect(try watermarkPixels(uncaptioned) < 20)
+  // A full level still prints three digits and the plain style still prints none.
+  snapshot.batteries[0].percent = 100
+  let full = MenuBarReadout.make(
+    module: .battery, snapshot: snapshot, settings: settings, history: [])
+  #expect(full.batteryIconCaption == "100")
+  var fullPlain = full
+  fullPlain.style = .batteryPlain
+  #expect(fullPlain.batteryIconCaption == nil)
   // Digits print inside the frame: at a 5% sliver the fill leaves the centre nearly empty,
   // so near-black high-alpha ink there is the printed digit. Aqua-bar text is achromatic.
   func digitInk(_ rep: NSBitmapImageRep) throws -> Int {
@@ -360,7 +363,7 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
   view.readouts = [sliver]
   let sliverCaptioned = try bitmap(view)
   var sliverPlain = sliver
-  sliverPlain.batteryShowsValue = false
+  sliverPlain.style = .batteryPlain
   view.readouts = [sliverPlain]
   #expect(try digitInk(sliverCaptioned) - digitInk(bitmap(view)) > 10)
   // The charging badge widens by the same 12pt with the caption on.
@@ -410,10 +413,10 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
 @Test @MainActor func compactMenuBarPaddingPreservesGraphAndCombinedBounds() throws {
   let view = MenuBarReadoutView()
   view.appearance = NSAppearance(named: .darkAqua)
-  var cpu = fixture(.labeledBar)
+  var cpu = fixture(.historyValue)
   cpu.module = .cpu
   view.readouts = [cpu]
-  #expect(view.preferredWidth == 28)
+  #expect(view.preferredWidth == 78)
   let single = view.preferredWidth
   view.readouts = [cpu, cpu, cpu]
   #expect(view.preferredWidth == 3 * single + 2)
@@ -428,7 +431,6 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
         #expect(channels.max()! - channels.min()! < 0.02)
         if min(color.redComponent, color.greenComponent, color.blueComponent) > 0.97 { white += 1 }
       }
-      if x == 0 || x == rep.pixelsWide - 1 { #expect(color.alphaComponent == 0) }
     }
   }
   #expect(white > 40)
@@ -533,12 +535,12 @@ func networkRatesKeepStatusWidthAcrossDigitsUnitsAndMissingSamples(weight: MenuB
         readout(.weather, "Set location", "—", .stacked),
       ],
       [
-        readout(.cpu, "CPU", "17%", .labeledBar), readout(.memory, "MEM", "74%", .labeledBar),
-        readout(.disks, "SSD", "91%", .labeledBar), net,
+        readout(.cpu, "CPU", "17%", .cores), readout(.memory, "MEM", "74%", .historyValue),
+        readout(.disks, "SSD", "91%", .text), net,
       ],
       [
-        readout(.cpu, "CPU", "17%", .historyValue), readout(.gpu, "GPU", "47%", .ring),
-        readout(.memory, "MEM", "74%", .horizontal), net,
+        readout(.cpu, "CPU", "17%", .historyValue), readout(.gpu, "GPU", "47%", .stacked),
+        readout(.memory, "MEM", "74%", .text), net,
       ],
       [
         readout(.cpu, "CPU", "17%", .cores), readout(.battery, "BAT", "52%", .battery),

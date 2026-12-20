@@ -35,6 +35,7 @@ import Testing
   let defaults = try #require(UserDefaults(suiteName: suite))
   defer { defaults.removePersistentDomain(forName: suite) }
   var settings = Settings()
+  settings.menuBarDefaultsRevision = 1
   func customize(_ module: Module, action: MenuBarLayoutAction) -> Bool {
     settings.customizeReadout(module, action: action)
   }
@@ -63,12 +64,12 @@ import Testing
   for separate in [true, false] {
     let json = """
       {"separateItems":\(separate),"readouts":["weather","sensors","cpu"],
-      "weather":{"enabled":false},"persistHistory":false,"styles":{"cpu":"ring"}}
+      "weather":{"enabled":false},"persistHistory":false,"styles":{"cpu":"cores"}}
       """
     let settings = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
     #expect(settings.readouts == [.weather, .sensors, .cpu] && settings.separateItems == separate)
     #expect(
-      !settings.weather.enabled && !settings.persistHistory && settings.style(for: .cpu) == .ring)
+      !settings.weather.enabled && !settings.persistHistory && settings.style(for: .cpu) == .cores)
     #expect(
       try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(settings)) == settings)
   }

@@ -41,8 +41,8 @@ import Testing
 {
   var settings = Settings()
   settings.readouts = Module.allCases.filter { $0 != .overview && $0 != .gpu }
-  settings.styles[Module.gpu.rawValue] = .ring
-  settings.batteryMenu[.charged].style = .pie
+  settings.styles[Module.gpu.rawValue] = .historyValue
+  settings.batteryMenu[.charged].style = .batteryPlain
   let controller = PreferencesController(
     settings: settings, interfaces: [], snapshot: Snapshot(), history: [], initialPage: .menuBar)
   defer { controller.close() }
@@ -142,6 +142,10 @@ import Testing
   picker.tiles[1].keyDown(with: try key(49))
   #expect(result?.style(for: .cpu) == picker.tiles[1].style)
   #expect(picker.tiles.filter(\.canBecomeKeyView) == [picker.tiles[1]])
+  // Narrow the grid directly so the four CPU tiles wrap; Down then moves to the next row.
+  picker.frame.size = .init(width: 160, height: 200)
+  picker.layout()
+  #expect(picker.tiles[1].frame.minY < picker.tiles[2].frame.minY)
   picker.tiles[1].keyDown(with: try key(125))
   let focused = try #require(window.firstResponder as? MenuBarStyleTile)
   #expect(focused.frame.minY > picker.tiles[1].frame.minY)
@@ -300,9 +304,9 @@ import Testing
   let picker = MenuBarStylePicker(module: .cpu, settings: settings)
   let tile = try #require(picker.tiles.first)
   let image = try #require(tile.previewImage())
-  settings.styles[Module.cpu.rawValue] = .ring
+  settings.styles[Module.cpu.rawValue] = .cores
   picker.update(settings: settings)
-  #expect(picker.selectedStyle == .ring && tile.previewImage() === image)
+  #expect(picker.selectedStyle == .cores && tile.previewImage() === image)
   NSWorkspace.shared.notificationCenter.post(
     name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
   #expect(tile.cachedPreview == nil)
@@ -310,7 +314,7 @@ import Testing
 
 @Test @MainActor func pictureGridUsesPaneWidthOnlyAndAllowsAShortLastRow() {
   for width: CGFloat in [328, 426, 640, 788] {
-    let reference = MenuBarStylePicker(module: .cpu, settings: Settings())
+    let reference = MenuBarStylePicker(module: .battery, settings: Settings())
     reference.frame.size = .init(width: width, height: 200)
     reference.layoutSubtreeIfNeeded()
     for module in Module.allCases where module != .overview {
@@ -332,7 +336,7 @@ import Testing
   picker.toolTip = "Example explanation"
   settings.sensorKey = "F0Ac"
   picker.update(settings: settings)
-  #expect(picker.tiles.count == 7)
+  #expect(picker.tiles.count == 3)
   #expect(picker.tiles.allSatisfy { $0.toolTip == "\($0.style.title). Example explanation" })
 }
 

@@ -295,7 +295,7 @@ func historyPersistenceWorkerRestoresThenSavesOnSleepAndClearPreservesRecentLive
   settings.persistHistory = true
   settings.interval = 1
   settings.readouts = [.cpu]
-  settings.styles[Module.cpu.rawValue] = .history
+  settings.styles[Module.cpu.rawValue] = .historyValue
   worker.setHistoryRange(.fourWeeks)
   worker.start(settings)
   try await waitForPersistence {

@@ -4,7 +4,7 @@ Open **Settings → Menu Bar → … beside Time**. Enable **Use custom clock fo
 
 Use **+ / −** to add or remove clocks, and **‹ / ›** to reorder them. Up to six clocks share the Time status item, including in individual-item mode. Each clock has a name, a time zone and one or two formatted lines. `local` follows the Mac's zone; `UTC` and IANA names such as `America/Los_Angeles` follow their own daylight-saving rules. Suggestions include the zones configured in General. General's world-clock list controls the Date & Time detail table independently.
 
-The preview uses the actual status renderer, Time font, white text/clock graphics, native menu bar appearance and current date. Content windows follow General's System/Light/Dark setting. Stacked displays both lines; an empty second line uses one line. Label + value and Value only join the lines. Label only and Icon only hide formatted times. Wide previews scroll horizontally; actual available menu bar space depends on the Mac and other status items.
+The preview uses the actual status renderer, Time font, white text/clock graphics, native menu bar appearance and current date. Content windows follow General's System/Light/Dark setting. Stacked displays both lines; an empty second line uses one line. Label + value and Value only join the lines. Label only hides formatted times. Wide previews scroll horizontally; actual available menu bar space depends on the Mac and other status items.
 
 ## Tokens
 

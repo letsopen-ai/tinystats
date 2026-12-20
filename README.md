@@ -51,7 +51,7 @@ It is an early-stage, MIT-licensed project working toward a lean, open alternati
 | ⛅ **Weather** | Opt-in forecasts from MET Norway: temperature, conditions, precipitation, wind, sunrise and sunset |
 | 📈 **History** | Up to 28 days of local numeric history with peak/average/minimum views, a per-core heatmap and CSV export |
 | 🔔 **Alerts** | Opt-in notification rules for usage, pressure, throughput, sensors, battery, thermal state, SMART and more |
-| 🎛️ **Menu bar** | Compact readouts in **Separate** (one item per module) or **One** (a single combined item) layout. Click a readout to open its dropdown; in One layout, click another module to switch in the same open dropdown. Give each module one of 14 styles — text, value or icon only, history graphs, gauges, pie, ring, per-core bars or a battery icon |
+| 🎛️ **Menu bar** | Compact readouts in **Separate** (one item per module) or **One** (a single combined item) layout. Click a readout to open its dropdown; in One layout, click another module to switch in the same open dropdown. Give each module one of nine styles — label + value, stacked, value or label only, icon only, history + value, per-core bars, or a battery icon with or without its percentage |
 
 A five-step welcome tour on first launch helps you choose your menu bar readouts. The main window uses a native split for Overview, each module and Settings. Readings that your hardware does not expose are shown as unavailable rather than guessed.
 

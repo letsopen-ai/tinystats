@@ -1036,7 +1036,7 @@ struct RotateNetworkColumns: Equatable {
     showUnavailable: Bool = false, drawsTrack: Bool = true
   ) {
     guard rect.width > 0, rect.height > 0 else { return }
-    // Mirror the standalone History graph style: rounded tinted track at low alpha,
+    // Mirror the standalone History + value chart: rounded tinted track at low alpha,
     // an optional signed-domain zero hairline, and the trend drawn edge-to-edge with the
     // shared history stroke/dash treatment.
     if drawsTrack {

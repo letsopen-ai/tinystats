@@ -446,10 +446,10 @@ import Testing
   }
 }
 
-@Test @MainActor func menuBarRingFixtureKeepsMembershipAndOnlyDisablesFont() throws {
+@Test @MainActor func menuBarCoreFixtureKeepsMembershipAndOnlyDisablesFont() throws {
   _ = NSApplication.shared
   var settings = Settings()
-  settings.styles["cpu"] = .ring
+  settings.styles["cpu"] = .cores
   let controller = PreferencesController(
     settings: settings, interfaces: [], snapshot: Snapshot(), history: [], initialPage: .menuBar)
   defer { controller.close() }
@@ -466,7 +466,7 @@ import Testing
       $0.accessibilityLabel() == "CPU menu bar font size"
     })
   #expect(tray.order.contains(.cpu))
-  #expect(style.isEnabled && style.titleOfSelectedItem == MenuBarStyle.ring.title)
+  #expect(style.isEnabled && style.titleOfSelectedItem == MenuBarStyle.cores.title)
   #expect(!font.isEnabled)
 }
 
